@@ -162,13 +162,30 @@ fn palette_save_goes_to_the_page() {
     app.open_from_host(Some("deck.pptx"), &pptx(1)).unwrap();
     edit(&mut app);
     let r = app.run("file.save", json!({})).unwrap();
-    assert_eq!(r["pending"], "save");
-    assert!(r["id"].as_str().is_some_and(|id| !id.is_empty()));
-    assert_eq!(r["documentId"], app.session.doc().unwrap().uid.to_string());
+    assert_eq!(r["path"], "deck.pptx");
     assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
-    assert!(app.session.doc().unwrap().is_dirty(), "dispatch is not confirmation");
     assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
     assert!(!app.session.active().unwrap().is_dirty());
+}
+
+/// The same palette command must leave an account presentation dirty until its receipt arrives.
+#[test]
+fn palette_save_waits_for_the_document_host_receipt() {
+    let (mut app, inbox, sent) = pending_host();
+    app.open_from_host(Some("deck.pptx"), &pptx(1)).unwrap();
+    edit(&mut app);
+
+    let result = app.run("file.save", json!({})).unwrap();
+    let id = result["id"].as_str().unwrap();
+    assert_eq!(result["pending"], "save");
+    assert_eq!(result["documentId"], app.session.doc().unwrap().uid.to_string());
+    assert_eq!(sent.borrow()[0].id, id);
+    assert!(app.session.doc().unwrap().is_dirty());
+    assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
+
+    acknowledge(&mut app, &inbox, id);
+    assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
+    assert!(!app.session.doc().unwrap().is_dirty());
 }
 
 /// A file the page sent without a name, or with a name that isn't a presentation's, has no file
