@@ -11,9 +11,25 @@ pub type OpenAsyncFn = Box<dyn FnMut(&str, u64)>;
 
 pub type DownloadFn = Box<dyn FnMut(&str, &[u8])>;
 
-/// [`Services::host_save`]: `(file name, bytes, save_as)`. An error means the page didn't get
-/// the file, and the save failed.
-pub type HostSaveFn = Box<dyn FnMut(&str, &[u8], bool) -> Result<(), String>>;
+/// Successful native host adoption, captured while the new document is still identified.
+/// No account path, server revision or permission is inferred from these editor fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostOpenOutcome {
+    pub document_id: u64,
+    pub revision: u64,
+    pub source_path: Option<String>,
+}
+
+/// Identity captured at serialization, before dispatch to the host.
+#[derive(Clone, Debug)]
+pub struct HostSaveContext {
+    pub id: String,
+    pub document: u64,
+    pub revision: u64,
+}
+
+/// Dispatch a document save. WebOS confirms durable success in a separate receipt.
+pub type HostSaveFn = Box<dyn FnMut(&str, &[u8], bool, &HostSaveContext) -> Result<(), String>>;
 
 /// A file the host finished reading for the request `id` from [`SlideApp::begin_external_file`].
 #[derive(Clone, Debug)]
@@ -27,6 +43,16 @@ pub struct InboxFile {
 /// What the host delivers through [`Inbox`] after an asynchronous read.
 #[derive(Clone, Debug)]
 pub enum InboxEvent {
+    /// Durable confirmation for the exact dispatched snapshot.
+    HostSaved {
+        id: String,
+    },
+    /// Failure or uncertainty: keep edits and the prior resource identity.
+    HostSaveFailed {
+        id: String,
+        error: String,
+        uncertain: bool,
+    },
     File(InboxFile),
     /// The picker was dismissed or the file could not be read. `id` will not be applied.
     Cancelled {
@@ -42,6 +68,8 @@ pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<InboxEvent>>>;
 pub struct Services {
     /// Browser-owned presenter popup; absent on native hosts.
     pub presenter: Option<Box<dyn crate::presenter::Host>>,
+    /// Desktop-owned document window request, captured at the native gesture.
+    pub host_request: Option<Box<dyn FnMut(&str, serde_json::Value, u64, u64)>>,
     /// Open-file dialog for a purpose (`open`, `picture`, `audio`, `video`) → path.
     pub pick_open: Option<PickFn>,
     /// Save dialog with a suggested name → path.
@@ -58,10 +86,12 @@ pub struct Services {
     /// ([`HostSaveFn`]). Save writes a presentation the page sent back under its own name and
     /// format, as the desktop app writes back to the file it opened; a presentation the page
     /// never sent (an untitled one, a repaired copy) goes as a new `.deckcraft` file, as Save
-    /// suggests on the desktop. Save As (.pptx or .deckcraft) is always a new file. Either way the
-    /// presentation is then that file, and the next Save goes to it. Exports and Print still go
-    /// through `download`, which the host also points at the page: they are copies.
+    /// suggests on the desktop. Save As (.pptx or .deckcraft) is always a new file.
+    /// Account acknowledgements and ordinary host delivery establish the destination for the
+    /// next Save. Exports and Print go through `download` as copies.
     pub host_save: Option<HostSaveFn>,
+    /// Shared browser hosts complete Save on delivery. Account hosts require an explicit receipt.
+    pub host_save_on_delivery: bool,
     pub inbox: Option<Inbox>,
     /// Image on the system clipboard (PNG bytes), when the host can read one.
     pub clipboard_image: Option<Box<dyn FnMut() -> Option<Vec<u8>>>>,

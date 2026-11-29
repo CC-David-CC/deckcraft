@@ -18,13 +18,40 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if id.starts_with("host.") {
+            return self.host_command(id, &params);
+        }
+        if self.host_pause.is_some() {
+            return Err("The document is paused for session finalization".into());
+        }
+        if self.host_documents {
+            if id == "slide.notes" && params.get("slideId").is_some() && !self.host_document_idle() {
+                return Err("Finish the current presentation edit or operation first".into());
+            }
+            let request = match id {
+                "file.new" => Some("file.new"),
+                "file.open" | "app.openDialog" => Some("file.open"),
+                "file.close" | "app.quit" => Some("file.close"),
+                "app.saveAsDialog" => Some("file.saveAs"),
+                _ => None,
+            };
+            if let Some(command) = request {
+                return self.request_host_document(command, params);
+            }
+            if id == "view.newWindow" {
+                return Err("Desktop owns document windows".into());
+            }
+            if id.starts_with("file.recovery.") || matches!(id, "file.openBytes" | "file.adopt" | "file.saveAs") {
+                return Err("Use the document host for file adoption and Save As".into());
+            }
+        }
         let r = if UI_COMMANDS.iter().any(|c| c.0 == id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none() {
             // A page that keeps the files (`?host=parent`): Save by id (the command palette) goes
             // to the page like Ctrl+S. The engine would write to the presentation's path, which a
             // browser can't.
-            self.save_to_host(None).map(|name| json!({"path": name}))
+            self.save_to_host(None)
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };

@@ -100,6 +100,7 @@ impl SlideApp {
             last_recovery: 0.0,
             quit_confirmed: false,
             notes_buf: (0, usize::MAX, notes::Draft::default()),
+            recovered_notes_pending: false,
             ui_fonts: uifonts::UiFonts::default(),
             thumb_drag: None,
             selpane: selpane::State::default(),
@@ -113,6 +114,10 @@ impl SlideApp {
             next_file_id: 1,
             pending_files: Vec::new(),
             host_start: None,
+            host_documents: false,
+            host_pause: None,
+            next_host_save: 1,
+            pending_host_saves: HashMap::new(),
             ime_tracker: egui::ime_context::ImeContextTracker::new(),
             ime_pending: None,
             ime_frame_viewport: None,
@@ -240,6 +245,10 @@ impl SlideApp {
             // Inbox results are host file bytes and do not need fonts or a painted frame. A
             // window that starts hidden must still apply a file picked before its first UI pass.
             self.drain_inbox();
+            self.expire_host_saves();
+            if self.pending_host_saves.values().any(|save| !save.uncertain) {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
         }
         self.drain_screenshots();
         // `raw_input_hook` ran before this logic pass. This is normally a no-op now that
@@ -273,6 +282,9 @@ impl SlideApp {
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
             log::debug!("ignoring SlideApp::ui for render-only viewport {:?}", ctx.viewport_id());
+            return;
+        }
+        if self.host_pause.is_some() {
             return;
         }
         self.ui_inner(ui);
@@ -337,12 +349,22 @@ impl SlideApp {
                 ViewMode::Sorter => sorter::show(self, ui),
                 ViewMode::NotesPage => sorter::notes_page(self, ui),
                 ViewMode::Outline | ViewMode::Normal | ViewMode::Reading => {
+                    let compact = self.ui.view == ViewMode::Normal
+                        && ui.available_width() <= 540.0
+                        && self.session.active().is_some_and(|d| d.selection.target == Target::Slides);
+                    if compact {
+                        if thumbs::compact_navigation(self, ui) {
+                            return;
+                        }
+                    } else {
+                        self.ui.compact_slides = false;
+                    }
                     if self.ui.pane.is_some() {
                         panes::show(self, ui);
                     }
                     if self.ui.view == ViewMode::Outline {
                         sorter::outline_pane(self, ui);
-                    } else {
+                    } else if !compact {
                         thumbs::show(self, ui);
                     }
                     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {

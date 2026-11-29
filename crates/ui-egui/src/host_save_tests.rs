@@ -19,7 +19,8 @@ fn host_app(fail: bool) -> (SlideApp, Got) {
     let got: Got = Rc::default();
     let (saves, downloads) = (got.clone(), got.clone());
     let services = Services {
-        host_save: Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
+        host_save_on_delivery: true,
+        host_save: Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool, _: &crate::HostSaveContext| {
             if fail {
                 return Err("the page is gone".into());
             }
@@ -63,7 +64,7 @@ fn path(app: &SlideApp) -> Option<String> {
 #[test]
 fn host_saves_go_back_to_the_opened_file() {
     let (mut app, got) = host_app(false);
-    app.open_from_host(Some("Lecture 3.pptx"), &pptx(2));
+    app.open_from_host(Some("Lecture 3.pptx"), &pptx(2)).unwrap();
     assert_eq!(app.session.documents().len(), 1, "the untouched blank presentation gave way");
     edit(&mut app);
     app.save();
@@ -110,7 +111,7 @@ fn a_file_the_page_never_sent_saves_as_a_new_file() {
 #[test]
 fn host_exports_and_print_are_copies() {
     let (mut app, got) = host_app(false);
-    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    app.open_from_host(Some("deck.pptx"), &pptx(1)).unwrap();
     edit(&mut app);
     assert!(app.export_as("pdf", json!({})));
     assert!(app.print_pdf(json!({})));
@@ -123,7 +124,7 @@ fn host_exports_and_print_are_copies() {
 #[test]
 fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
     let (mut app, _) = host_app(true);
-    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    app.open_from_host(Some("deck.pptx"), &pptx(1)).unwrap();
     edit(&mut app);
     app.save();
     assert!(app.session.active().unwrap().is_dirty());
@@ -135,7 +136,7 @@ fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
 fn an_edited_start_presentation_stays_open() {
     let (mut app, _) = host_app(false);
     edit(&mut app);
-    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    app.open_from_host(Some("deck.pptx"), &pptx(1)).unwrap();
     assert_eq!(app.session.documents().len(), 2);
     assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
 }
@@ -146,8 +147,8 @@ fn an_edited_start_presentation_stays_open() {
 #[test]
 fn only_the_first_file_from_the_page_replaces_the_start_presentation() {
     let (mut app, _) = host_app(false);
-    app.open_from_host(None, &pptx(2));
-    app.open_from_host(Some("deck.pptx"), &pptx(3));
+    app.open_from_host(None, &pptx(2)).unwrap();
+    app.open_from_host(Some("deck.pptx"), &pptx(3)).unwrap();
     let slides: Vec<usize> = app.session.documents().iter().map(|d| d.doc.slides.len()).collect();
     assert_eq!(slides, [2, 3], "the file sent without a name stays open beside the next one");
     assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
@@ -158,11 +159,15 @@ fn only_the_first_file_from_the_page_replaces_the_start_presentation() {
 #[test]
 fn palette_save_goes_to_the_page() {
     let (mut app, got) = host_app(false);
-    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    app.open_from_host(Some("deck.pptx"), &pptx(1)).unwrap();
     edit(&mut app);
     let r = app.run("file.save", json!({})).unwrap();
-    assert_eq!(r["path"], "deck.pptx");
+    assert_eq!(r["pending"], "save");
+    assert!(r["id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(r["documentId"], app.session.doc().unwrap().uid.to_string());
     assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
+    assert!(app.session.doc().unwrap().is_dirty(), "dispatch is not confirmation");
+    assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
     assert!(!app.session.active().unwrap().is_dirty());
 }
 
@@ -172,7 +177,7 @@ fn palette_save_goes_to_the_page() {
 fn a_file_sent_without_a_presentation_name_saves_as_a_new_file() {
     for (name, saved) in [(None, "Presentation.deckcraft"), (Some("Talk"), "Talk.deckcraft")] {
         let (mut app, got) = host_app(false);
-        app.open_from_host(name, &pptx(2));
+        app.open_from_host(name, &pptx(2)).unwrap();
         assert_eq!(app.session.documents().len(), 1, "{name:?}");
         assert_eq!(app.session.active().unwrap().doc.slides.len(), 2, "{name:?}");
         assert_eq!(path(&app), None, "{name:?}");
@@ -186,7 +191,7 @@ fn a_file_sent_without_a_presentation_name_saves_as_a_new_file() {
 #[test]
 fn an_outline_from_the_page_opens_as_a_new_presentation() {
     let (mut app, got) = host_app(false);
-    app.open_from_host(Some("notes.md"), b"# One\n\n# Two\n\n# Three\n");
+    app.open_from_host(Some("notes.md"), b"# One\n\n# Two\n\n# Three\n").unwrap();
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(app.session.active().unwrap().doc.slides.len(), 3);
     assert_eq!(path(&app), None);
@@ -205,9 +210,177 @@ fn a_damaged_file_from_the_page_saves_as_a_new_repaired_file() {
     let at = bad.windows(13).position(|w| w == b"PICTURE-BYTES").unwrap();
     bad[at] ^= 0xff;
     let (mut app, got) = host_app(false);
-    app.open_from_host(Some("talk.deckcraft"), &bad);
+    app.open_from_host(Some("talk.deckcraft"), &bad).unwrap();
     assert_eq!(path(&app), None);
     assert!(app.session.active().unwrap().title().ends_with("(Repaired)"));
     app.save();
     assert_eq!(calls(&got), [("talk (Repaired).deckcraft".to_string(), true)]);
+}
+
+/// A dispatcher that accepts bytes but waits for an explicit result from the test host.
+type SaveContexts = Rc<RefCell<Vec<crate::HostSaveContext>>>;
+fn pending_host() -> (SlideApp, crate::Inbox, SaveContexts) {
+    let inbox: crate::Inbox = Default::default();
+    let contexts: SaveContexts = Default::default();
+    let sent = contexts.clone();
+    let services = Services {
+        inbox: Some(inbox.clone()),
+        host_save: Some(Box::new(move |_: &str, _: &[u8], _: bool, context: &crate::HostSaveContext| {
+            sent.borrow_mut().push(context.clone());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    (SlideApp::new(Session::with_new(), services), inbox, contexts)
+}
+
+fn acknowledge(app: &mut SlideApp, inbox: &crate::Inbox, id: &str) {
+    inbox.lock().unwrap().push(crate::InboxEvent::HostSaved { id: id.into() });
+    app.drain_inbox();
+}
+
+#[test]
+fn pending_host_save_needs_the_matching_acknowledgement() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    let result = app.run("file.save", json!({})).unwrap();
+    let id = sent.borrow()[0].id.clone();
+    assert_eq!(result["pending"], "save");
+    assert_eq!(result["id"], id);
+    assert!(app.session.doc().unwrap().is_dirty());
+    assert_eq!(path(&app), None, "Save As cannot change identity before confirmation");
+    assert!(app.run("file.save", json!({})).is_err());
+    assert_eq!(sent.borrow().len(), 1, "a pending mutation is not blindly repeated");
+    acknowledge(&mut app, &inbox, "not-the-request");
+    assert!(app.session.doc().unwrap().is_dirty());
+    acknowledge(&mut app, &inbox, &id);
+    assert!(!app.session.doc().unwrap().is_dirty());
+    assert!(path(&app).is_some());
+    edit(&mut app);
+    acknowledge(&mut app, &inbox, &id);
+    assert!(app.session.doc().unwrap().is_dirty(), "duplicate acknowledgement cannot save a later edit");
+}
+
+#[test]
+fn pending_host_acknowledgement_preserves_later_edits_and_the_active_document() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    let id = sent.borrow()[0].id.clone();
+    let first = app.session.doc().unwrap().uid;
+    let saved_slides = app.session.doc().unwrap().doc.slides.len();
+    edit(&mut app);
+    app.run("file.new", json!({})).unwrap();
+    let active = app.session.doc().unwrap().uid;
+    acknowledge(&mut app, &inbox, &id);
+    assert_eq!(app.session.doc().unwrap().uid, active);
+    assert_eq!(path(&app), None);
+    let first = app.session.documents().iter().find(|doc| doc.uid == first).unwrap();
+    assert!(first.is_dirty());
+    assert_eq!(first.saved_doc.slides.len(), saved_slides);
+    assert_eq!(first.doc.slides.len(), saved_slides + 1);
+}
+
+#[test]
+fn closed_host_save_target_is_not_replaced_by_the_next_document() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    let id = sent.borrow()[0].id.clone();
+    app.session.close_document(0);
+    app.run("file.new", json!({})).unwrap();
+    let active = app.session.doc().unwrap().uid;
+    acknowledge(&mut app, &inbox, &id);
+    assert_eq!(app.session.doc().unwrap().uid, active);
+    assert_eq!(path(&app), None);
+    assert!(app.pending_host_saves.is_empty());
+}
+
+#[test]
+fn host_save_uncertainty_is_not_permission_to_repeat_the_mutation() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    let id = sent.borrow()[0].id.clone();
+    app.pending_host_saves.get_mut(&id).unwrap().started = web_time::Instant::now() - std::time::Duration::from_secs(121);
+    app.expire_host_saves();
+    assert!(app.pending_host_saves[&id].uncertain);
+    assert!(app.session.doc().unwrap().is_dirty());
+    assert!(app.run("file.save", json!({})).is_err());
+    assert_eq!(sent.borrow().len(), 1);
+    acknowledge(&mut app, &inbox, &id);
+    assert!(!app.session.doc().unwrap().is_dirty(), "a later definitive result can resolve uncertainty");
+}
+
+#[test]
+fn a_definitive_host_failure_retains_edits_and_resource_identity() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    let id = sent.borrow()[0].id.clone();
+    inbox.lock().unwrap().push(crate::InboxEvent::HostSaveFailed { id, error: "permission denied".into(), uncertain: false });
+    app.drain_inbox();
+    assert!(app.session.doc().unwrap().is_dirty());
+    assert_eq!(path(&app), None);
+    assert!(app.pending_host_saves.is_empty());
+    assert!(app.run("file.save", json!({})).is_ok());
+    assert_eq!(sent.borrow().len(), 2);
+}
+
+#[test]
+fn close_after_pending_save_closes_only_its_originating_document() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    app.close_after_host_save();
+    let id = sent.borrow()[0].id.clone();
+    app.run("file.new", json!({})).unwrap();
+    let other = app.session.doc().unwrap().uid;
+    acknowledge(&mut app, &inbox, &id);
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(app.session.doc().unwrap().uid, other);
+    assert_eq!(path(&app), None);
+}
+
+#[test]
+fn close_after_pending_save_keeps_edits_made_after_dispatch() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    app.close_after_host_save();
+    let id = sent.borrow()[0].id.clone();
+    edit(&mut app);
+    acknowledge(&mut app, &inbox, &id);
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(app.session.doc().unwrap().is_dirty());
+}
+
+#[test]
+fn a_late_save_result_cannot_close_a_reopened_save_as_view() {
+    let (mut app, inbox, sent) = pending_host();
+    edit(&mut app);
+    app.open_backstage(crate::backstage::Page::SaveAs);
+    app.save();
+    let id = sent.borrow()[0].id.clone();
+    app.close_backstage();
+    app.open_backstage(crate::backstage::Page::SaveAs);
+    acknowledge(&mut app, &inbox, &id);
+    assert!(!app.session.doc().unwrap().is_dirty());
+    assert_eq!(app.backstage.as_ref().map(|view| view.page), Some(crate::backstage::Page::SaveAs));
+}
+
+#[test]
+fn inspection_exposes_the_real_pending_save_target_and_uncertainty() {
+    let (mut app, _, sent) = pending_host();
+    edit(&mut app);
+    app.save();
+    let context = sent.borrow()[0].clone();
+    let inspect = crate::control::inspect(&app, &egui::Context::default());
+    assert_eq!(inspect["pendingSaves"][&context.id]["documentId"], context.document.to_string());
+    assert_eq!(inspect["pendingSaves"][&context.id]["revision"], context.revision.to_string());
+    assert_eq!(inspect["pendingSaves"][&context.id]["state"], "pending");
+    app.pending_host_saves.get_mut(&context.id).unwrap().started = web_time::Instant::now() - std::time::Duration::from_secs(121);
+    app.expire_host_saves();
+    let inspect = crate::control::inspect(&app, &egui::Context::default());
+    assert_eq!(inspect["pendingSaves"][&context.id]["state"], "unknown");
 }

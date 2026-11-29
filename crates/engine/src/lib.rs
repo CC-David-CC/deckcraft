@@ -400,7 +400,7 @@ impl Prefs {
         self.grid_spacing =
             if self.grid_spacing.is_finite() && self.grid_spacing > 0.0 { self.grid_spacing.clamp(0.5, 1000.0) } else { d.grid_spacing };
         self.duplicate_offset = within(self.duplicate_offset, -1000.0, 1000.0, d.duplicate_offset);
-        self.undo_limit = self.undo_limit.min(MAX_UNDO_LIMIT);
+        self.undo_limit = self.undo_limit.clamp(1, MAX_UNDO_LIMIT);
         self.recovery_minutes = within(self.recovery_minutes, 0.1, 24.0 * 60.0, d.recovery_minutes);
         if self.author.chars().count() > 256 {
             self.author = self.author.chars().take(256).collect();
@@ -615,7 +615,11 @@ impl Session {
             if let Some(dir) = &self.recovery_dir {
                 recovery::discard(dir, d.uid);
             }
-            self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            self.active = match self.active {
+                Some(active) if active != i => Some(if active > i { active - 1 } else { active }),
+                _ if self.docs.is_empty() => None,
+                _ => Some(i.min(self.docs.len() - 1)),
+            };
         }
         self.forget_vertex_kind_unless(was);
     }
@@ -915,3 +919,9 @@ mod soak_tests;
 mod tests;
 #[cfg(test)]
 mod tests_keys;
+
+#[cfg(test)]
+mod host_save_tests;
+
+#[cfg(test)]
+mod adoption_identity_tests;

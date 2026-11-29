@@ -53,6 +53,7 @@ pub use control::{ControlRequest, ControlResponse};
 
 mod app;
 mod clock;
+mod document_host;
 mod ime_hooks;
 pub mod panels;
 mod services;
@@ -75,7 +76,9 @@ pub use panels::notes;
 pub use panels::selpane;
 pub use panels::thumbs;
 pub use ribbon::qat;
-pub use services::{DownloadFn, HostSaveFn, Inbox, InboxEvent, InboxFile, OpenAsyncFn, PickFn, ReadFn, Services, WriteFn};
+pub use services::{
+    DownloadFn, HostOpenOutcome, HostSaveContext, HostSaveFn, Inbox, InboxEvent, InboxFile, OpenAsyncFn, PickFn, ReadFn, Services, WriteFn,
+};
 use state::{FilePlace, FilePurpose, ImeDescriptorKey, ImeDestination, ImeTerminalStamp};
 pub use state::{RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};
 
@@ -217,6 +220,15 @@ struct InputTarget {
     opening: Option<(egui::Id, u64)>,
 }
 
+struct PendingHostSave {
+    snapshot: deckcraft_engine::cmd::file::SaveSnapshot,
+    name: String,
+    started: web_time::Instant,
+    uncertain: bool,
+    close_after: bool,
+    backstage: Option<(backstage::Page, std::rc::Rc<()>)>,
+}
+
 pub struct SlideApp {
     /// Shape Fill's last colour (a command colour parameter): the button applies it again. Accent 1 until one is picked.
     pub last_fill: serde_json::Value,
@@ -322,6 +334,8 @@ pub struct SlideApp {
     /// Quit was confirmed (changes saved or discarded): let the window close.
     pub quit_confirmed: bool,
     pub(crate) notes_buf: (u64, usize, notes::Draft),
+    /// A restored draft remains pending until the user returns to its field or leaves its slide.
+    pub(crate) recovered_notes_pending: bool,
     /// Faces borrowed from the font database for text the interface fonts can't draw (#101).
     pub ui_fonts: uifonts::UiFonts,
     /// Slide drag in the thumbnail pane or the Slide Sorter: the dragged slides and the drop gap.
@@ -350,6 +364,10 @@ pub struct SlideApp {
     /// The empty presentation host mode starts with ([`SlideApp::start_for_host`]), until the
     /// first file the page sends takes its place.
     host_start: Option<u64>,
+    host_documents: bool,
+    host_pause: Option<String>,
+    next_host_save: u64,
+    pending_host_saves: HashMap<String, PendingHostSave>,
     /// Owner/generation/cause bookkeeping for the canvas text IME producer.
     ime_tracker: egui::ime_context::ImeContextTracker,
     /// Canvas IME geometry for this pass: the caret while editing, or the selected shape.
@@ -509,3 +527,9 @@ mod host_save_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod control_target_tests;
+
+#[cfg(test)]
+mod host_open_tests;
