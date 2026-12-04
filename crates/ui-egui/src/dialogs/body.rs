@@ -1287,7 +1287,7 @@ fn dlg_about(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     ui.separator();
     match tab.as_str() {
         "contributors" | "models" => {
-            credits_block(ui, tab == "models");
+            credits_block(ui, tab == "models", !app.host_documents);
         }
         _ => about(app, ui),
     }

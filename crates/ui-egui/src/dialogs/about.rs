@@ -6,16 +6,16 @@ pub(super) const CREDITS_SIZE: egui::Vec2 = vec2(820.0, 380.0);
 /// The Contributors / Models body in a block of its own fixed size, below the tab row. Sizing the
 /// dialog's `ui` instead (`set_min_size` / `set_max_height`) squeezed the tab row and the first
 /// credits row together, so the text was garbled and the tabs stopped answering (#843).
-pub(super) fn credits_block(ui: &mut Ui, models: bool) -> Rect {
+pub(super) fn credits_block(ui: &mut Ui, models: bool, profiles: bool) -> Rect {
     ui.allocate_ui(CREDITS_SIZE, |ui| {
         ui.set_min_size(CREDITS_SIZE);
-        if models { crate::credits::models_ui(ui) } else { crate::credits::contributors_ui(ui) }
+        if models { crate::credits::models_ui(ui) } else { crate::credits::contributor_list(ui, profiles) }
     })
     .response
     .rect
 }
 
-pub fn about(_app: &mut SlideApp, ui: &mut Ui) {
+pub fn about(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     ui.vertical_centered(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
@@ -25,10 +25,12 @@ pub fn about(_app: &mut SlideApp, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.label("Presentations and slide shows, rebuilt from scratch in pure Rust.");
         ui.label("An open-source, clean-room project. Not affiliated with Microsoft.");
-        ui.add_space(6.0);
-        ui.hyperlink_to("Join our community on Discord", deckcraft_engine::links::DISCORD);
-        ui.hyperlink_to("getartcraft.com/apps/deckcraft", deckcraft_engine::links::APP_PAGE);
-        ui.hyperlink_to("Source on GitHub", deckcraft_engine::links::GITHUB);
+        if !app.host_documents {
+            ui.add_space(6.0);
+            ui.hyperlink_to("Join our community on Discord", deckcraft_engine::links::DISCORD);
+            ui.hyperlink_to("getartcraft.com/apps/deckcraft", deckcraft_engine::links::APP_PAGE);
+            ui.hyperlink_to("Source on GitHub", deckcraft_engine::links::GITHUB);
+        }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors").size(11.0).color(t.text_faint));
     });
@@ -110,7 +112,7 @@ mod about_credits_tests {
             let mut whole = egui::Rect::NOTHING;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 tabs = ui.label("About").rect;
-                block = credits_block(ui, models);
+                block = credits_block(ui, models, true);
                 whole = ui.min_rect();
             });
             out.textures_delta.clear();

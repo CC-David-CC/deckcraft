@@ -212,6 +212,16 @@ impl Default for View {
 
 /// About ▸ Contributors: a name toggle, a sort, and the list as a grab bag or a table.
 pub fn contributors_ui(ui: &mut egui::Ui) {
+    contributor_list(ui, true);
+}
+
+fn contributor_name(ui: &mut egui::Ui, c: &Contributor, mode: NameMode, profiles: bool) -> egui::Response {
+    let name = c.name(mode);
+    let response = if profiles { ui.hyperlink_to(name, format!("https://github.com/{}", c.login)) } else { ui.label(name) };
+    response.on_hover_text(c.summary())
+}
+
+pub(crate) fn contributor_list(ui: &mut egui::Ui, profiles: bool) {
     let id = egui::Id::unique("credits_view");
     let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
@@ -251,7 +261,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
     } else if v.table {
         // The table scrolls vertically itself, under a fixed header; it only scrolls sideways
         // once its columns are dragged wider than the dialog.
-        egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| table(ui, &list, &mut v));
+        egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| table(ui, &list, &mut v, profiles));
     } else {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -259,7 +269,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
                     if i > 0 {
                         ui.label(RichText::new("·").weak());
                     }
-                    ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
+                    contributor_name(ui, c, v.names, profiles);
                 }
             });
         });
@@ -366,7 +376,7 @@ fn header_text(k: SortKey) -> RichText {
     RichText::new(k.label().1).strong()
 }
 
-fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
+fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View, profiles: bool) {
     let h = row_height(ui);
     let rows: Vec<[String; 9]> = list.iter().map(|c| cells(c)).collect();
     let widths: Vec<f32> = SortKey::ALL
@@ -398,8 +408,7 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
             for (c, cells) in list.iter().zip(rows) {
                 body.row(h, |mut row| {
                     row.col(|ui| {
-                        aligned(ui, false, |ui| ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)))
-                            .on_hover_text(c.summary());
+                        aligned(ui, false, |ui| contributor_name(ui, c, v.names, profiles));
                     });
                     for text in cells {
                         row.col(|ui| {

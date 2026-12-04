@@ -18,6 +18,9 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if !crate::menus::available_in_document(self.host_documents, id) {
+            return Err("This command is unavailable in a hosted presentation.".into());
+        }
         if id.starts_with("host.") {
             return self.host_command(id, &params);
         }
