@@ -800,3 +800,15 @@ fn print_slides_follow_the_settings() {
     bs.print_layout = "slides";
     assert_eq!(print_page_size(&bs, &doc), (doc.slide_size.width as f32, doc.slide_size.height as f32), "slides print slide-shaped");
 }
+
+#[test]
+fn home_community_link_is_only_for_standalone_presentations() {
+    for hosted in [false, true] {
+        let mut h = new_app();
+        h.state_mut().host_documents = hosted;
+        h.state_mut().run("app.backstage", json!({"page": "home"})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().backstage_open());
+        assert_eq!(h.query_all_by_label_contains("Discord").next().is_some(), !hosted);
+    }
+}
