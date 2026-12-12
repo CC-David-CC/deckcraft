@@ -29,6 +29,10 @@ pub(crate) fn palette_entries(session: &crate::Session) -> Vec<HelpEntry> {
         .collect()
 }
 
+pub(crate) fn available_in_document(hosted: bool, id: &str) -> bool {
+    !hosted || !matches!(id, "app.links" | "app.checkUpdates")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

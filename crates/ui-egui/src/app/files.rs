@@ -215,6 +215,10 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        if self.host_documents {
+            let _ = self.request_host_document("file.close", json!({}));
+            return;
+        }
         match self.session.active() {
             None => {}
             Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
@@ -325,10 +329,18 @@ impl SlideApp {
 
     /// Pick a document or outline without borrowing a platform picker closure.
     pub(crate) fn pick_and_open(&mut self) {
+        if self.host_documents {
+            let _ = self.request_host_document("file.open", json!({}));
+            return;
+        }
         self.queue_file_pick("document", FileOperation::Apply(purpose_of("document")));
     }
 
     pub fn open_path(&mut self, path: &str) -> Result<(), String> {
+        if self.host_documents {
+            self.request_host_document("file.open", json!({"path":path}))?;
+            return Ok(());
+        }
         if self.show_if_open(path) {
             return Ok(());
         }
@@ -464,6 +476,25 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        if self.host_documents {
+            return match self.request_host_document("file.saveAs", json!({"format":format})) {
+                Ok(_) => SaveOutcome::Pending,
+                Err(reason) => SaveOutcome::Failed(reason),
+            };
+        }
+        if self.services.host_save.is_some() && is_presentation_save_format(format) {
+            return match self.save_to_host(Some(format)) {
+                Ok(_) => {
+                    if let Some(instance) = instance
+                        && let Some(bs) = &self.backstage
+                    {
+                        self.return_after_host_save(bs.page, instance);
+                    }
+                    SaveOutcome::Pending
+                }
+                Err(reason) => SaveOutcome::Failed(reason),
+            };
+        }
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -494,8 +525,138 @@ impl SlideApp {
 
     /// Save the active document through its installed file service.
     pub fn save(&mut self) {
+        if self.services.host_save.is_some() {
+            let _ = self.save_to_host(None);
+            return;
+        }
         if let Some(uid) = self.session.active().map(|d| d.uid) {
             let _ = self.save_document(uid);
+        }
+    }
+
+    /// Dispatch a captured document version; only a correlated acknowledgement confirms it.
+    pub(super) fn save_to_host(&mut self, ext: Option<&str>) -> Result<Value, String> {
+        self.save_to_host_named(ext, None)
+    }
+
+    pub(crate) fn save_to_host_named(&mut self, ext: Option<&str>, destination: Option<&str>) -> Result<Value, String> {
+        use deckcraft_engine::cmd::file::{capture_save, format_for_path, save_bytes};
+        let result = (|| {
+            self.flush_host_notes()?;
+            let snapshot = capture_save(&self.session).map_err(|e| e.to_string())?;
+            if self.pending_host_saves.len() >= 8 || self.pending_host_saves.values().any(|p| p.snapshot.document_id() == snapshot.document_id()) {
+                return Err("A save is already pending; wait for its confirmation before saving again".to_string());
+            }
+            let d = self.session.doc().map_err(|e| e.to_string())?;
+            let own = d.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().to_string());
+            let (name, save_as) = match (ext, own) {
+                (None, Some(own)) => (own, false),
+                (ext, _) => (format!("{}.{}", d.title(), ext.unwrap_or(if self.host_documents { "pptx" } else { "deckcraft" })), true),
+            };
+            let (name, save_as) = destination.map(|path| (path.to_string(), true)).unwrap_or((name, save_as));
+            let bytes = save_bytes(&d.doc, format_for_path(&name)).map_err(|e| e.to_string())?;
+            let sequence = self.next_host_save;
+            self.next_host_save = sequence.checked_add(1).ok_or("Save identity exhausted")?;
+            let id = format!("deckcraft-save-{}-{sequence}", snapshot.document_id());
+            let context = crate::HostSaveContext { id: id.clone(), document: snapshot.document_id(), revision: snapshot.revision() };
+            self.pending_host_saves.insert(
+                id.clone(),
+                crate::PendingHostSave {
+                    snapshot,
+                    name: name.clone(),
+                    started: web_time::Instant::now(),
+                    uncertain: false,
+                    close_after: false,
+                    backstage: self.backstage.as_ref().map(|page| (page.page, page.instance.clone())),
+                },
+            );
+            let sent = self
+                .services
+                .host_save
+                .as_mut()
+                .ok_or_else(|| "no page to save to".to_string())
+                .and_then(|host| host(&name, &bytes, save_as, &context));
+            if let Err(error) = sent {
+                self.pending_host_saves.remove(&id);
+                return Err(format!("Couldn't save {name}: {error}"));
+            }
+            self.set_status(format!("Saving {name}; awaiting confirmation"));
+            Ok(json!({"pending": "save", "id": id, "documentId": context.document.to_string(), "revision": context.revision.to_string()}))
+        })();
+        if let Err(error) = &result {
+            self.set_status(error.clone());
+        }
+        result
+    }
+
+    pub(crate) fn settle_host_save(&mut self, id: &str, error: Option<(String, bool)>) {
+        if let Some((error, true)) = &error {
+            if let Some(pending) = self.pending_host_saves.get_mut(id) {
+                pending.uncertain = true;
+                let name = pending.name.clone();
+                self.set_status(format!("Save outcome unknown for {name}: {}", error.chars().take(1024).collect::<String>()));
+            }
+            return;
+        }
+        let Some(pending) = self.pending_host_saves.remove(id) else { return };
+        if let Some((error, _)) = error {
+            self.save_settled(pending.snapshot.document_id(), SaveOutcome::Failed(error.clone()));
+            self.set_status(format!("Save unconfirmed for {}: {}", pending.name, error.chars().take(1024).collect::<String>()));
+            return;
+        }
+        match deckcraft_engine::cmd::file::confirm_saved(&mut self.session, &pending.snapshot, pending.name.clone()) {
+            Ok(true) => {
+                self.save_settled(pending.snapshot.document_id(), SaveOutcome::Saved);
+                self.set_status(format!("Saved {}", pending.name));
+                let uid = pending.snapshot.document_id();
+                let clean = self.session.documents().iter().any(|doc| doc.uid == uid && !doc.is_dirty());
+                if clean && pending.close_after {
+                    let _ = self.run("file.close", json!({"documentId": uid.to_string()}));
+                } else if clean
+                    && self.session.active().is_some_and(|doc| doc.uid == uid)
+                    && self
+                        .backstage
+                        .as_ref()
+                        .zip(pending.backstage.as_ref())
+                        .is_some_and(|(current, (page, instance))| current.page == *page && std::sync::Arc::ptr_eq(&current.instance, instance))
+                {
+                    self.backstage = None;
+                }
+            }
+            Ok(false) => self.save_settled(pending.snapshot.document_id(), SaveOutcome::Cancelled),
+            Err(error) => {
+                self.save_settled(pending.snapshot.document_id(), SaveOutcome::Failed(error.to_string()));
+                self.set_status(format!("Save confirmation could not be applied: {error}"));
+            }
+        }
+    }
+
+    /// The return-to-editor intent belongs to this exact lifetime of the File view.
+    pub(crate) fn return_after_host_save(&mut self, page: crate::backstage::Page, instance: std::sync::Arc<()>) {
+        let Some(uid) = self.session.active().map(|doc| doc.uid) else { return };
+        if let Some(save) = self.pending_host_saves.values_mut().find(|save| save.snapshot.document_id() == uid) {
+            save.backstage = Some((page, instance));
+        }
+    }
+
+    /// The Close prompt's Save intent belongs to its captured document.
+    #[cfg(test)]
+    pub(crate) fn close_after_host_save(&mut self) {
+        let Some(uid) = self.session.active().map(|doc| doc.uid) else { return };
+        if let Some(save) = self.pending_host_saves.values_mut().find(|save| save.snapshot.document_id() == uid) {
+            save.close_after = true;
+        }
+    }
+
+    pub(crate) fn expire_host_saves(&mut self) {
+        let expired: Vec<String> = self
+            .pending_host_saves
+            .iter()
+            .filter(|(_, save)| !save.uncertain && save.started.elapsed().as_secs() >= 120)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.settle_host_save(&id, Some(("Confirmation timed out; the file may have been saved. Check it before retrying".into(), true)));
         }
     }
 
@@ -503,42 +664,85 @@ impl SlideApp {
     /// It opens as File › Open opens it on the desktop: a presentation as itself, an outline
     /// (.txt, .md, .rtf) as a new untitled presentation. The name is the presentation's file only
     /// when the page sent one with a presentation extension and the file is an intact
-    /// presentation, so Save hands it back under that name and format (except a type DeckCraft
-    /// can't write, such as a legacy .slidecraft, which Save writes as a new .deckcraft); anything
-    /// else (no name, an outline, a damaged file opened as a repaired copy) is untitled, and its
-    /// first Save is a new file. The first presentation that opens takes the place of the empty one host mode started
+    /// presentation, so Save hands it back under that name and format; anything else (no name, an
+    /// outline, a damaged file opened as a repaired copy) is untitled, and its first Save is a new
+    /// file. The first presentation that opens takes the place of the empty one host mode started
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
-    pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
+    pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) -> Result<crate::HostOpenOutcome, String> {
+        self.open_from_host_at(name, bytes, None)
+    }
+
+    pub(crate) fn open_from_host_at(
+        &mut self,
+        name: Option<&str>,
+        bytes: &[u8],
+        recovery_slide: Option<usize>,
+    ) -> Result<crate::HostOpenOutcome, String> {
+        if self.host_pause.is_some() {
+            return Err("The document is paused".into());
+        }
+        if self.host_documents
+            && (self.session.documents().len() != 1 || self.session.active().is_none_or(|d| Some(d.uid) != self.host_start || d.is_dirty()))
+        {
+            return Err("Desktop owns new presentation windows".into());
+        }
         let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
         let opened = deckcraft_engine::cmd::file::loaded_file(shown, bytes).and_then(|mut f| {
+            if recovery_slide.is_some_and(|slide| slide >= f.doc.slides.len()) {
+                return Err(deckcraft_engine::EngineError::Other("Pending notes slide is unavailable".into()));
+            }
             // `file.adopt` keeps the path only for a native file; a name the page didn't send
             // for a presentation must not become one.
             f.native &= named;
             let token = self.session.stage_loaded(f);
             self.session.execute("file.adopt", &json!({"path": shown, "token": token}))
         });
-        if let Err(e) = opened {
-            self.notify(e.to_string());
+        let opened = opened.map_err(|error| error.to_string());
+        if let Err(error) = &opened {
+            self.notify(error.clone());
         }
         self.drain_requests();
+        let result = opened?;
+        let uid = result
+            .get("documentId")
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<u64>().ok())
+            .ok_or("Host adoption did not return its document identity")?;
         if self.session.documents().len() <= before {
-            return;
+            return Err("Host adoption did not create a document".into());
         }
         self.host_start = None;
-        if let Some(opened) = self.session.active().map(|d| d.uid)
-            && let Some(i) = self.session.documents().iter().position(|d| Some(d.uid) == blank)
-        {
+        if let Some(i) = self.session.documents().iter().position(|d| Some(d.uid) == blank) {
             self.session.close_document(i);
-            if let Some(i) = self.session.documents().iter().position(|d| d.uid == opened) {
+            if let Some(i) = self.session.documents().iter().position(|d| d.uid == uid) {
                 self.session.set_active(i);
             }
         }
+        let st = self.session.documents().iter().find(|d| d.uid == uid).ok_or("Opened document is unavailable")?;
+        Ok(crate::HostOpenOutcome { document_id: st.uid, revision: st.revision, source_path: st.path.clone() })
     }
 
+    pub(crate) fn drain_inbox(&mut self) {
+        let Some(inbox) = self.services.inbox.clone() else { return };
+        let events = match inbox.lock() {
+            Ok(mut v) => std::mem::take(&mut *v),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        for event in events {
+            match event {
+                InboxEvent::HostSaved { id } => {
+                    if !self.host_documents {
+                        self.settle_host_save(&id, None);
+                    }
+                }
+                InboxEvent::HostSaveFailed { id, error, uncertain } => self.settle_host_save(&id, Some((error, uncertain))),
+            }
+        }
+    }
     /// Host mode (`?host=parent`) starts with an empty presentation instead of the sample, for
     /// the first file the page sends to take its place ([`Self::open_from_host`]).
     pub fn start_for_host(&mut self) -> Result<(), String> {
@@ -651,6 +855,10 @@ impl SlideApp {
             }
             FileOperation::Save(_) => return,
         };
+        if self.host_documents && cmd == "file.openBytes" {
+            let _ = self.request_host_document("file.import", json!({"name":name,"data":deckcraft_engine::cmd::base64_encode(bytes)}));
+            return;
+        }
         if cmd == "picture.change"
             && let Err(e) = command_for(FilePurpose::ChangePicture, name, bytes)
         {
@@ -854,6 +1062,18 @@ impl SlideApp {
 
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
+        if self.services.host_save.is_some() {
+            if self.session.active().is_none_or(|d| d.uid != uid) {
+                return SaveOutcome::Failed("Activate this presentation to save it".into());
+            }
+            if self.pending_host_saves.values().any(|p| p.snapshot.document_id() == uid) {
+                return SaveOutcome::Pending;
+            }
+            return match self.save_to_host(None) {
+                Ok(_) => SaveOutcome::Pending,
+                Err(reason) => SaveOutcome::Failed(reason),
+            };
+        }
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
@@ -1124,3 +1344,5 @@ pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static 
 fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
 }
+
+use crate::InboxEvent;

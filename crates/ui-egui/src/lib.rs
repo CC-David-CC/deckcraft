@@ -78,7 +78,22 @@ pub use panels as panes;
 pub use panels::{animtimeline, fillui, notes, selpane, thumbs};
 pub use platform::Platform;
 pub use ribbon::qat;
-pub use services::Services;
+mod document_host;
+pub use services::{HostOpenOutcome, HostSaveContext, HostSaveFn, Inbox, InboxEvent, Services};
+#[cfg(test)]
+mod account_save_tests;
+#[cfg(test)]
+mod control_target_tests;
+#[cfg(test)]
+mod host_open_tests;
+struct PendingHostSave {
+    snapshot: deckcraft_engine::cmd::file::SaveSnapshot,
+    name: String,
+    started: web_time::Instant,
+    uncertain: bool,
+    close_after: bool,
+    backstage: Option<(backstage::Page, std::sync::Arc<()>)>,
+}
 use state::FilePlace;
 pub use state::{Brightness, RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};
 
@@ -263,6 +278,14 @@ pub struct SlideApp {
     recent_checked: HashMap<String, bool>,
     pending_files: Vec<PendingFile>,
     host_start: Option<u64>,
+    // Restore formatted notes drafts written before the live-editing notes pane.
+    pub(crate) notes_buf: (u64, usize, notes::Draft),
+    pub(crate) recovered_notes_pending: bool,
+    host_documents: bool,
+    host_dialog_active: bool,
+    host_pause: Option<String>,
+    next_host_save: u64,
+    pending_host_saves: HashMap<String, PendingHostSave>,
     store: craft::settings::SettingsStore<settings::DeckSettings>,
     intake: Option<craft::platform::open::FileIntake>,
     at_exit: Option<Box<dyn FnOnce()>>,

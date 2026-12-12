@@ -26,10 +26,42 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if !crate::menus::available_in_document(self.host_documents, id) {
+            return Err("This command is unavailable in a hosted presentation.".into());
+        }
+        if id.starts_with("host.") {
+            return self.host_command(id, &params);
+        }
+        if self.host_pause.is_some() {
+            return Err("The document is paused for session finalization".into());
+        }
+        if self.host_documents {
+            if id == "slide.notes" && params.get("slideId").is_some() && !self.host_document_idle() {
+                return Err("Finish the current presentation edit or operation first".into());
+            }
+            let request = match id {
+                "file.new" => Some("file.new"),
+                "file.open" | "app.openDialog" => Some("file.open"),
+                "file.close" | "app.quit" => Some("file.close"),
+                "app.saveAsDialog" => Some("file.saveAs"),
+                _ => None,
+            };
+            if let Some(command) = request {
+                return self.request_host_document(command, params);
+            }
+            if id == "view.newWindow" {
+                return Err("Desktop owns document windows".into());
+            }
+            if id.starts_with("file.recovery.") || matches!(id, "file.openBytes" | "file.adopt" | "file.saveAs") {
+                return Err("Use the document host for file adoption and Save As".into());
+            }
+        }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
-        let r = if is_ui_command(id) {
+        let r = if id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none() {
+            self.save_to_host(None)
+        } else if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
             match self.session.active() {

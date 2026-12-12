@@ -172,10 +172,44 @@ impl PaneContent<Pane> for Content<'_, '_> {
 /// Shows the editor panes around the canvas, with notes inside the side panes.
 pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
     let words = Env::of(ui).view().words::<TaskPaneWords>();
+    let compact = app.host_documents
+        && ui.available_width() <= 540.0
+        && app.ui.view == ViewMode::Normal
+        && app.session.active().is_some_and(|d| d.selection.target == deckcraft_engine::Target::Slides);
+    if compact {
+        if craft::ui::runtime::measure::active(ui.ctx()) {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if ui.selectable_label(app.ui.compact_slides, crate::i18n::t("Slides")).clicked() {
+                app.ui.compact_slides = !app.ui.compact_slides;
+            }
+            if ui.selectable_label(app.ui.notes, crate::i18n::t("Notes")).clicked() {
+                app.ui.notes = app.ui.compact_slides || !app.ui.notes;
+                app.ui.compact_slides = false;
+            }
+        });
+        if app.ui.compact_slides {
+            if let Some((count, current)) = app.session.active().map(|d| (d.doc.slides.len(), d.selection.slide)) {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for i in 0..count {
+                        if ui.selectable_label(i == current, format!("{} {}", crate::i18n::t("Slide"), i + 1)).clicked()
+                            && app.run("slide.go", serde_json::json!({"index":i})).is_ok()
+                        {
+                            app.ui.compact_slides = false;
+                        }
+                    }
+                });
+            }
+            return;
+        }
+    } else {
+        app.ui.compact_slides = false;
+    }
     let mut outer = Vec::new();
     if app.ui.view == ViewMode::Outline {
         outer.push(Pane::Outline);
-    } else if app.session.active().is_some_and(|doc| !doc.selection.target.is_page_master()) {
+    } else if !compact && app.session.active().is_some_and(|doc| !doc.selection.target.is_page_master()) {
         outer.push(Pane::Thumbs);
     }
     if let Some(id) = &app.ui.pane {

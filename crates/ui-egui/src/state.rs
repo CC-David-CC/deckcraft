@@ -57,6 +57,8 @@ pub struct UiState {
     pub notes: bool,
     pub notes_height: f32,
     pub thumbs_width: f32,
+    #[serde(skip)]
+    pub compact_slides: bool,
     /// Open task pane: `format`, `animation`, `selection`, `comments`, `designer`, `background`,
     /// `smartart` (Text Pane), `thesaurus`, `revisions`.
     pub pane: Option<String>,
@@ -100,6 +102,7 @@ impl Default for UiState {
             notes: true,
             // Two lines of notes with the pane's padding: the height the pane stood at, and saved, in 0.19.
             notes_height: 78.0,
+            compact_slides: false,
             thumbs_width: 236.0,
             pane: None,
             pane_width: 300.0,

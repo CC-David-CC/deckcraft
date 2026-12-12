@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 impl SlideApp {
     /// AutoRecover on a monotonic deadline, even when nothing is painted.
     pub(super) fn autosave_if_due(&mut self, ctx: &egui::Context) {
-        if self.session.recovery_dir.is_none() {
+        if self.host_documents || self.session.recovery_dir.is_none() {
             self.autosave = None;
             return;
         }

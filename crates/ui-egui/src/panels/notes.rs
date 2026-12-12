@@ -96,7 +96,8 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     let index = st.selection.slide;
     let Some(slide) = st.current_slide() else { return };
-    let body = slide.notes.clone();
+    let st_uid = st.uid;
+    let body = editable_body(app, st_uid, index, &slide.notes);
     let lang = notes_lang(slide).unwrap_or_else(|| "en-US".into());
     let mut notes = to_notes(&body);
     let plain = notes.plain();
@@ -109,8 +110,13 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .flags(&flags)
         .flag_policy(NotesFlagPolicy::OutsideCaret)
         .show(ui);
-    if out.changed {
-        let _ = app.run("slide.notes", json!({"body": apply(&body, &notes), "index": index, "coalesce": true}));
+    if out.changed
+        && app.run("slide.notes", json!({"body": apply(&body, &notes), "index": index, "coalesce": true})).is_ok()
+        && app.notes_buf.0 == st_uid
+        && app.notes_buf.1 == index
+    {
+        app.notes_buf.2.edited = false;
+        app.recovered_notes_pending = false;
     }
 
     let requested = if app.pane_menu.as_ref().is_some_and(|(part, _)| part == "notes-word") {
@@ -179,4 +185,27 @@ fn word_at(plain: &str, lang: &str, at: usize) -> Option<crate::squiggles::MenuW
         start = end + 1;
     }
     None
+}
+
+/// Notes being edited: the text in the editor and the formatted notes it stands for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    pub body: TextBody,
+    /// Edited since it was saved.
+    pub edited: bool,
+}
+
+impl Draft {
+    pub fn new(body: &TextBody) -> Self {
+        Draft { text: body.text(), body: body.clone(), edited: false }
+    }
+}
+
+pub(crate) fn editable_body(app: &SlideApp, uid: u64, index: usize, body: &TextBody) -> TextBody {
+    if app.recovered_notes_pending && app.notes_buf.0 == uid && app.notes_buf.1 == index && app.notes_buf.2.edited {
+        app.notes_buf.2.body.clone()
+    } else {
+        body.clone()
+    }
 }

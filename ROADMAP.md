@@ -1,5 +1,21 @@
 # DeckCraft roadmap
 
+WebOS fork WEBOS-74: correlated binary host adoption returns stable native
+identity, revision and source-retention status after the real operation;
+startup blank and repaired/converted-copy behavior retained; parity unchanged.
+
+
+WebOS fork WEBOS-72: native control checks captured active-document identity at
+dispatch and exposes real per-document IDs/revisions. Stale or conflicting
+targets fail before mutation or host save delivery; parity scores unchanged.
+
+
+WebOS fork WEBOS-70: document saves use the shared captured-identity host protocol;
+explicit failed/cancelled/conflict/unknown replies feed the existing pending-save
+state machine. Account-storage and export integration remain open; parity scores
+are unchanged.
+
+
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-06 · **Change:** trivial (legacy Intel Mac startup uses craft-gpu's shared indirect-validation workaround, #2146; Apple silicon under Rosetta retains validation; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -511,3 +527,9 @@ unmerged dependency revision is pinned here.
 | 2026-10-10 | minor | Stage checked against the new core-workflow gate: passes, stays alpha |
 | 2026-10-10 | major | Restructured: stage, two numbers, dimensions, features, languages; parity estimate moved to docs/target-app-parity.md, "Working today" to its evidence section, the alpha checklist to docs/roadmap.md |
 | 2026-10-07 | major | Alpha checklist (~80% to a self-defined alpha), breadth ~80%, overall ~62%, ~190 h to full parity |
+
+## WebOS fork progress
+
+- 2026-11-15: hosted document saves wait for correlated confirmation; saved snapshots and close intent follow document identity, and File-view completion follows its view lifetime. See [host saves](webos/HOST-SAVES.md). Desktop/account integration remains unqualified.
+
+- 2026-11-16 (WEBOS-77): synchronous WebOS account view and correlated Storage bindings pass isolated real signed-account browser save/reopen, second-context retrieval, conflict/isolation/logout checks; startup saves are gated before writes and an owned external bootstrap preserves CSP. Parent Desktop/Files enabling, exports, delegated agents and second-machine acceptance remain open; no parity score change. See [account bindings](webos/ACCOUNT-FILES.md).

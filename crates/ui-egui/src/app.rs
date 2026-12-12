@@ -210,6 +210,13 @@ impl SlideApp {
             recent_checked: HashMap::new(),
             pending_files: Vec::new(),
             host_start: None,
+            notes_buf: (0, usize::MAX, crate::notes::Draft::default()),
+            recovered_notes_pending: false,
+            host_documents: false,
+            host_dialog_active: false,
+            host_pause: None,
+            next_host_save: 1,
+            pending_host_saves: HashMap::new(),
             store,
             intake,
             at_exit,
@@ -349,6 +356,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        self.host_dialog_active = dialogs::modal_open(ctx);
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }
@@ -405,12 +413,20 @@ impl SlideApp {
             return;
         }
         self.tick_hidden_show(ctx, web_time::Instant::now());
+        self.host_dialog_active = dialogs::modal_open(ctx);
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
             #[cfg(not(target_arch = "wasm32"))]
             updates_ui::tick(self, ctx);
-            self.take_file_answers();
+            self.drain_inbox();
+            self.expire_host_saves();
+            if self.pending_host_saves.values().any(|save| !save.uncertain) {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            if self.host_pause.is_none() {
+                self.take_file_answers();
+            }
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
@@ -435,6 +451,9 @@ impl SlideApp {
     fn ui_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
+            return;
+        }
+        if self.host_pause.is_some() {
             return;
         }
         // The language every label this pass draws is looked up in (Preferences › Language).

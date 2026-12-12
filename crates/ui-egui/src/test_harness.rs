@@ -99,3 +99,7 @@ impl eframe::App for SlideApp {
         SlideApp::ui(self, ui);
     }
 }
+
+pub(crate) fn account_app(session: Session, services: Services) -> SlideApp {
+    harness(session, services).into_state()
+}

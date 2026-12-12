@@ -6,8 +6,8 @@ use serde_json::Value;
 use crate::SlideApp;
 
 /// Product information shared by every opening of About.
-fn about_info() -> AboutInfo {
-    AboutInfo::new(
+fn about_info(hosted: bool) -> AboutInfo {
+    let info = AboutInfo::new(
         crate::flavor::app_name(),
         format!(
             "{}\n{}",
@@ -16,10 +16,14 @@ fn about_info() -> AboutInfo {
         ),
         build_version(),
     )
-    .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")))
-    .community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD))
-    .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new(tl!("Source on GitHub"), links::GITHUB)])
-    .built_with(tl!("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors"))
+    .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")));
+    let info = if hosted {
+        info
+    } else {
+        info.community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD))
+            .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new(tl!("Source on GitHub"), links::GITHUB)])
+    };
+    info.built_with(tl!("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors"))
 }
 
 /// "Version X.Y.Z", with the build of [`build_version`].
@@ -43,18 +47,22 @@ fn build_version() -> String {
 }
 
 /// Opens the product information or the requested credits tab.
-pub(crate) fn open(_app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
+pub(crate) fn open(app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
     let tab = match params.get("tab").and_then(Value::as_str) {
         Some("contributors") => AboutTab::Contributors,
         Some("models") => AboutTab::Models,
         _ => AboutTab::About,
     };
-    Ok(Some(host.open(HostedAbout::new(about_info(), super::credits::credits()).layout(AboutLayout::Column).tab(tab))))
+    Ok(Some(
+        host.open(HostedAbout::new(about_info(app.host_documents), super::credits::credits(app.host_documents)).layout(AboutLayout::Column).tab(tab)),
+    ))
 }
 
 /// Opens each activated product or contributor link once, including across passes of a frame.
 pub(crate) fn pump(app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogHost) {
-    if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) {
+    if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link)
+        && !app.host_documents
+    {
         app.open_url(&url);
     }
 }

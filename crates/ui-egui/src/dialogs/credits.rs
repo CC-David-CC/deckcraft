@@ -34,16 +34,18 @@ pub struct Model {
 include!(concat!(env!("OUT_DIR"), "/credits.rs"));
 
 /// Credits from the baked, consent-checked records, with explicit contributor profile links.
-pub(crate) fn credits() -> Credits {
+pub(crate) fn credits(hosted: bool) -> Credits {
     let contributors: Vec<_> = CONTRIBUTORS
         .iter()
         .map(|record| {
             let mut contributor = AboutContributor::new(record.login)
-                .profile(format!("https://github.com/{}", record.login))
                 .counts(record.prs, record.commits)
                 .lines(record.lines_added, record.lines_deleted)
                 .binary(record.binary_added, record.binary_deleted)
                 .active(record.first_commit, record.last_commit);
+            if !hosted {
+                contributor = contributor.profile(format!("https://github.com/{}", record.login));
+            }
             if let Some(name) = record.display_name {
                 contributor = contributor.display_name(name);
             }
