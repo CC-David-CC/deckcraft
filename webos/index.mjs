@@ -22,6 +22,8 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   const source=new URL(url,location.href);if(source.origin!==location.origin)throw Error('DeckCraft requires trusted same-origin hosting.');
   resource=resource?structuredClone(resource):null;imported=imported?structuredClone(imported):null;template=template?structuredClone(template):null;
   source.searchParams.set('host','parent');source.searchParams.set('blank','');source.searchParams.set('author',displayName);
+  // Keep hosted presentations painting after reopening on the qualified NVIDIA setup.
+  source.searchParams.set('webgl','1');
   const element=document.createElement('div'),frame=document.createElement('iframe'),status=document.createElement('div'),retryButton=document.createElement('button'),statusBar=document.createElement('footer'),autoToggle=document.createElement('button');
   element.className='webos-deckcraft';element.style.cssText='display:flex;flex-direction:column;width:100%;height:100%;min-height:0';
   frame.title='DeckCraft presentation';frame.style.cssText='flex:1;width:100%;min-height:0;border:0';frame.allow='clipboard-read; clipboard-write; fullscreen';frame.inert=true;

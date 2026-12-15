@@ -51,7 +51,10 @@ function fixture(options={}) {
         calls.push(['post',data.type]);if(data.type==='deckcraft:open'){adoptions++;if(options.open)return options.open(data.id);queueMicrotask(()=>dispatch({type:'deckcraft:opened',id:data.id,documentId:'11',revision:state.revision,sourceRetained:true}));}
         if(data.type==='deckcraft:save-failed')delete state.pendingSaves[data.id];
       }};
-      Object.defineProperty(node,'src',{set(value){if(value!=='about:blank')queueMicrotask(()=>dispatch({type:'deckcraft:ready',openResult:true}));}});
+      let source;
+      Object.defineProperty(node,'src',{get(){return source;},set(value){
+        source=value;if(value!=='about:blank')queueMicrotask(()=>dispatch({type:'deckcraft:ready',openResult:true}));
+      }});
     }return node;}});
   globalThis.document=document;globalThis.window=listeners;globalThis.location={origin:'https://webos.test',href:'https://webos.test/'};
   const profiles=options.profiles??new Map();globalThis.localStorage={getItem:key=>profiles.get(key)??null,setItem:(key,value)=>profiles.set(key,value)};
@@ -427,4 +430,16 @@ test('Cancelled temporary folder Retry ignores a result delivered after the dial
   assert.deepEqual(await open,{status:'cancelled'});
   release({entries:[{name:'Late.pptx'}]});await sleep(0);
   assert.equal(list.children.length,0);assert.equal(f.adoptions,0);assert.equal(f.server.size,0);
+});
+
+test('the WebOS iframe requests the hosted WebGL2 renderer',async()=>{
+  const f=fixture();
+  try{
+    await f.view.ready;
+    const frame=f.view.element.children.find(node=>node.tagName==='iframe');
+    const url=new URL(frame.src);
+    assert.equal(url.origin,'https://webos.test');
+    assert.equal(url.searchParams.get('host'),'parent');
+    assert.equal(url.searchParams.get('webgl'),'1');
+  }finally{f.view.dispose();}
 });
