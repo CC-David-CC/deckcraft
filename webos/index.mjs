@@ -25,11 +25,23 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   const element=document.createElement('div'),frame=document.createElement('iframe'),status=document.createElement('div'),retryButton=document.createElement('button'),statusBar=document.createElement('footer'),autoToggle=document.createElement('button');
   element.className='webos-deckcraft';element.style.cssText='display:flex;flex-direction:column;width:100%;height:100%;min-height:0';
   frame.title='DeckCraft presentation';frame.style.cssText='flex:1;width:100%;min-height:0;border:0';frame.allow='clipboard-read; clipboard-write; fullscreen';frame.inert=true;
-  status.setAttribute('role','status');status.style.cssText='flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';statusBar.style.cssText='display:flex;align-items:center;gap:8px;flex:none;margin:0';autoToggle.type='button';autoToggle.textContent='AutoSave: On';autoToggle.setAttribute('aria-pressed','true');autoToggle.title='Save finished edits to the current account file after a debounce. Browser recovery stays on.';statusBar.append(status,autoToggle);retryButton.textContent='Retry';retryButton.hidden=true;element.append(frame,statusBar,retryButton);
+  status.setAttribute('role','status');status.setAttribute('aria-atomic','true');
+  status.style.cssText='flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;overflow:auto;max-height:min(10em,40vh);font-size:16px';
+  autoToggle.disabled=true;retryButton.type='button';
+  for(const button of [autoToggle,retryButton])button.style.cssText='min-height:44px;font-size:16px';
+  statusBar.style.cssText='display:flex;align-items:center;gap:8px;flex:none;margin:0';autoToggle.type='button';autoToggle.textContent='AutoSave: On';autoToggle.setAttribute('aria-pressed','true');autoToggle.title='Save finished edits to the current account file after a debounce. Browser recovery stays on.';statusBar.append(status,autoToggle);retryButton.textContent='Retry';retryButton.hidden=true;element.append(frame,statusBar,retryButton);
   const abort=new AbortController(),fileSession=createFileSession({instanceId,sessionId,files,authorize,signal:abort.signal}),startup=deferred(),opens=new Map(),completions=new Map(),destinations=new Map(),listeners=new Set(),bindingListeners=new Set(),nativeWaiters=new Set();
   let phase='loading',disposed=false,initializing=false,nativeReady=false,configured=false,loaded=false,native=null,currentDocument=null,fingerprint='',lifecycleRevision=0,closeIntent=null,paused=false,lease=null,timer,poll,checkpointTail=Promise.resolve(),needsCopy=false,recoveryState=recovery?'ready':'unavailable',nextOpen=1,saveChoosing=false,commandPending=0,preparedDestination=null,lastProfileText=null,autoPending=false,autosaveBlock=null,autosave=null,lastAutosaveState='idle',pauseToken=null,autosaveEnabled=true,nativeDocument=null,nativeInvalidated=false;
+  // Startup errors and unresolved writes must survive outer catches and AutoSave updates.
+  let warning='';
+  function showStatus(message){
+    if(disposed)return;
+    const text=warning||message;
+    if(status.textContent!==text)status.textContent=text;
+    status.title=text;
+  }
   const checkFrame=()=>{if(disposed||abort.signal.aborted)throw new DOMException('DeckCraft view closed.','AbortError');
-    if(nativeInvalidated||nativeDocument&&frame.contentDocument!==nativeDocument){if(!nativeInvalidated){nativeInvalidated=true;loaded=false;phase='unavailable';frame.inert=true;clearTimeout(timer);clearInterval(poll);retryButton.hidden=true;const error=Error('DeckCraft reloaded unexpectedly. Close and reopen this view to recover its last browser checkpoint.');status.textContent=error.message;status.title=error.message;autosave?.pause(error.message);startup.reject(error);for(const entry of opens.values()){clearTimeout(entry.timer);entry.reject(error);}opens.clear();for(const entry of completions.values())entry.reject(error);for(const reject of [...nativeWaiters])reject(error);changed();}throw Error('The original DeckCraft document instance is unavailable. Close and reopen this view.');}};
+    if(nativeInvalidated||nativeDocument&&frame.contentDocument!==nativeDocument){if(!nativeInvalidated){nativeInvalidated=true;loaded=false;phase='unavailable';frame.inert=true;clearTimeout(timer);clearInterval(poll);retryButton.hidden=true;const error=Error('DeckCraft reloaded unexpectedly. Close and reopen this view to recover its last browser checkpoint.');autoToggle.disabled=true;warning=error.message;showStatus(warning);autosave?.pause(error.message);startup.reject(error);for(const entry of opens.values()){clearTimeout(entry.timer);entry.reject(error);}opens.clear();for(const entry of completions.values())entry.reject(error);for(const reject of [...nativeWaiters])reject(error);changed();}throw Error('The original DeckCraft document instance is unavailable. Close and reopen this view.');}};
   const check=()=>{checkFrame();files.check();};
   function nativeRequest(value,method,params,assertCurrent=check){
     assertCurrent();return new Promise((resolve,reject)=>{
@@ -43,7 +55,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   }
   const api=()=>{check();const value=frame.contentWindow?.deckcraft;if(typeof value?.request!=='function')throw Error('DeckCraft command interface unavailable.');return {request:(method,params)=>nativeRequest(value,method,params)};};
   const post=(type,fields={},transfer=[])=>{check();frame.contentWindow.postMessage({type:'deckcraft:'+type,...fields},location.origin,transfer);};
-  const notify=error=>{if(!disposed&&error.name!=='AbortError'){status.textContent=error.message;status.title=error.message;}};
+  const notify=error=>{if(error.name!=='AbortError')showStatus(error.message);};
   const dirty=()=>loaded&&!!native?.documents.some(d=>d.dirty);
   const pending=()=>initializing||saveChoosing||autoPending||commandPending>0||dialogs.active||fileSession.inspect().pending.length>0||!!native&&Object.keys(native.pendingSaves).length>0;
   const binding=()=>fileSession.inspect().bindings.find(d=>d.documentId===currentDocument);
@@ -68,13 +80,13 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
     }finally{autoPending=false;if(!disposed){changed();observeAutosave();}}
   }
   autosave=createAccountAutosave({save:automaticSave,onState(value){if(disposed)return;
-    if(value.state==='saving')status.textContent=(files.temporary ? 'AutoSaving in this tab…' : 'AutoSaving to your account…');
-    if(value.state==='scheduled')status.textContent='Unsaved changes; AutoSave scheduled.';
-    if(value.state==='waiting'&&loaded)status.textContent=binding()?(files.temporary ? 'AutoSave waits until the edit finishes.' : 'AutoSave waits until the native edit finishes. Browser recovery continues.'):(files.temporary ? 'Use Save As to keep this presentation in this tab.' : 'Use Save As to save this presentation to your account.');
-    if(value.state==='idle'&&lastAutosaveState==='saving')status.textContent=(files.temporary ? 'All changes are saved in this tab.' : 'No account changes are waiting.');
-    if(value.state==='retrying')status.textContent=(files.temporary ? 'AutoSave in this tab will retry.' : 'AutoSave will retry a known failed write. Browser recovery continues.');
-    if(value.state==='paused')status.textContent='AutoSave paused: '+value.reason;
-    status.title=status.textContent;lastAutosaveState=value.state;
+    if(value.state==='saving')showStatus((files.temporary ? 'AutoSaving in this tab…' : 'AutoSaving to your account…'));
+    if(value.state==='scheduled')showStatus('Unsaved changes; AutoSave scheduled.');
+    if(value.state==='waiting'&&loaded)showStatus(binding()?(files.temporary ? 'AutoSave waits until the edit finishes.' : 'AutoSave waits until the native edit finishes. Browser recovery continues.'):(files.temporary ? 'Use Save As to keep this presentation in this tab.' : 'Use Save As to save this presentation to your account.'));
+    if(value.state==='idle'&&lastAutosaveState==='saving')showStatus((files.temporary ? 'All changes are saved in this tab.' : 'No account changes are waiting.'));
+    if(value.state==='retrying')showStatus((files.temporary ? 'AutoSave in this tab will retry.' : 'AutoSave will retry a known failed write. Browser recovery continues.'));
+    if(value.state==='paused')showStatus('AutoSave paused: '+value.reason);
+    lastAutosaveState=value.state;
   }});
   function changed(invalidate=true){if(disposed)return;lifecycleRevision++;if(invalidate)closeIntent=null;for(const listener of listeners){try{listener();}catch(error){console.error("DeckCraft lifecycle observer failed.",error);}}for(const listener of bindingListeners){try{listener(bindingSnapshot());}catch(error){console.error("DeckCraft binding observer failed.",error);}}}
   async function inspectNative(){const state=await api().request('ui.inspect',{});check();if(state?.hostDocumentVersion!==1||!Array.isArray(state.documents)||!state.pendingSaves)throw Error('DeckCraft document-host inspection unavailable.');
@@ -97,9 +109,23 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
       if(destination&&!/[.](pptx|potx|ppsx|deckcraft)$/i.test(destination))throw Error('Choose a presentation file extension.');
       const sourceExtension=message.name.split('.').at(-1).toLowerCase();if(destination&&destination.split('.').at(-1).toLowerCase()!==sourceExtension)throw Error('Choose the same format as the prepared presentation.');
       const result=await fileSession.save(message,authority,destination,receipt=>hostCommand('host.acknowledgeSave',{id:receipt.id,path:receipt.path},receipt.documentId));durable=true;check();
-      await inspectNative();needsCopy=false;autosaveBlock=null;observeAutosave();autosave?.confirmed({identity:autosaveIdentity()});status.textContent=(files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+result.path;changed();done.resolve(result);void checkpoint().catch(notify);
+      await inspectNative();needsCopy=false;warning='';autosaveBlock=null;observeAutosave();autosave?.confirmed({identity:autosaveIdentity()});showStatus((files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+result.path);changed();done.resolve(result);void checkpoint().catch(notify);
     }catch(error){if(durable)error.outcome='unknown';const outcome=error.outcome==='unknown'?'unknown':error.status===409?'conflict':error.name==='AbortError'?'cancelled':'failed';
-      if(!disposed){if(outcome==='unknown'||outcome==='conflict'){autosaveBlock={identity:autosaveIdentity(),reason:error.message};observeAutosave();}notify(Error(error.message+(outcome==='unknown'?' The server outcome is unknown; check the account file before retrying.':'')));try{post('save-failed',{id:message.id,outcome,error:status.textContent});}catch{}}
+      if(!disposed&&!nativeInvalidated){
+        try{
+          check();
+          if(outcome==='unknown'){
+            const intent=fileSession.inspect().pending.find(entry=>entry.id===message.id);
+            const where=files.temporary?'Files in this tab':'My files';
+            warning='Save outcome unknown. Check '+(intent?.path||'the file')+' in '+where+' before retrying. '+error.message;
+          }
+          if(outcome==='unknown'||outcome==='conflict'){
+            autosaveBlock={identity:autosaveIdentity(),reason:warning||error.message};observeAutosave();
+          }
+          showStatus(error.message);
+          post('save-failed',{id:message.id,outcome,error:status.textContent});
+        }catch{} // Never send a result to a replacement frame or a revoked session.
+      }
       done.reject(error);
     }finally{done.settled=true;if(!disposed){await inspectNative().catch(notify);changed();}}
   }
@@ -107,7 +133,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
     const documentId=currentDocument,resourceId=binding()?.path||'draft:'+documentId,path=await dialogs.path('Documents/'+message.name);check();if(!path)return;
     if(await authorize(authority,{instanceId,sessionId,documentId,resourceId,operation:'file.export',destination:path})!==true)throw Error('Export denied.');check();
     if(documentId!==currentDocument||(binding()?.path||'draft:'+documentId)!==resourceId)throw Error('Export target changed.');
-    const saved=await files.write(path,new Blob([message.bytes]),null,{signal:abort.signal});check();if(!digest(saved?.sha256))throw Error('Invalid durable copy confirmation.');status.textContent=(files.temporary ? 'Exported in this tab: ' : 'Exported account copy: ')+path;
+    const saved=await files.write(path,new Blob([message.bytes]),null,{signal:abort.signal});check();if(!digest(saved?.sha256))throw Error('Invalid durable copy confirmation.');showStatus((files.temporary ? 'Exported in this tab: ' : 'Exported account copy: ')+path);
   }
   async function saveDocument(asCopy=false,path=null,format=null){check();await inspectNative();const original=binding();if(asCopy||!original||needsCopy){const suggested=original?.path||'Documents/Presentation.pptx';path=path??await dialogs.path(format&&['pptx','deckcraft'].includes(format)?suggested.replace(/[.][^./]+$/,'.'+format):suggested);check();if(!path)return false;canonicalPath(path);}
     preparedDestination={documentId:currentDocument,path};
@@ -127,24 +153,36 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   const profileKey=!files.temporary && profileId?'webos-deckcraft-profile-v1:'+location.origin+':'+profileId:null;
   async function loadProfile(){if(!profileKey)return;try{const text=localStorage.getItem(profileKey);if(text&&text.length<=4*1024*1024){const profile=JSON.parse(text);if(profile.version===1){autosaveEnabled=typeof profile.accountAutosaveEnabled==='boolean'?profile.accountAutosaveEnabled:true;autoToggle.textContent=autosaveEnabled?'AutoSave: On':'AutoSave: Off';autoToggle.setAttribute('aria-pressed',String(autosaveEnabled));await hostCommand('host.applyProfile',profile);lastProfileText=text;}}}catch(error){notify(Error('Account preferences unavailable: '+error.message));}}
   async function persistProfile(){if(!profileKey||!loaded||disposed)return;const value=await hostCommand('host.profile');check();value.accountAutosaveEnabled=autosaveEnabled;const text=JSON.stringify(value);if(text.length<=4*1024*1024&&text!==lastProfileText){localStorage.setItem(profileKey,text);lastProfileText=text;}}
-  async function initialize(){check();if(initializing||loaded)return;initializing=true;phase='loading';retryButton.hidden=true;frame.inert=true;changed();
+  async function initialize(){check();if(initializing||loaded)return;initializing=true;phase='loading';retryButton.hidden=true;frame.inert=true;warning='';showStatus('Opening presentation…');changed();
     try{await inspectNative();if(!configured){await hostCommand('host.configure');configured=true;await loadProfile();}
       let draft=null;if(recovery){try{draft=await recovery.load();check();}catch(error){recoveryState='failed';notify(error);}}
       if(draft){let changedBase=recoveryAsCopy;if(draft.path)try{changedBase||=(await files.version(draft.path)).sha256!==draft.revision;}catch{changedBase=true;}check();
-        const choice=await dialogs.recover(draft.path,changedBase);check();if(!choice){phase='recovery';retryButton.hidden=false;retryButton.textContent='Recover draft';startup.resolve();return;}
+        const choice=await dialogs.recover(draft.path,changedBase);check();if(!choice){phase='recovery';clearTimeout(startupTimer);showStatus('Recovery postponed. Choose Recover draft to continue.');retryButton.hidden=false;retryButton.textContent='Recover draft';startup.resolve();return;}
         if(choice==='recover'){const outcome=await hostCommand('host.restore',{snapshot:draft.snapshot});currentDocument=outcome.documentId;
           if(draft.path&&!recoveryAsCopy){await fileSession.bind(currentDocument,{path:draft.path,sha256:draft.revision},authority);needsCopy=changedBase;await hostCommand('host.bindRecovered',{path:draft.path},currentDocument);}
-          status.textContent='Recovered local presentation; changes are not saved to your account.';
+          showStatus('Recovered local presentation; changes are not saved to your account.');
         }else{await recovery.clear();check();draft=null;}
       }
       if(!draft){if(resource){canonicalPath(resource.path);let selected=resource;if(resource.restore){const version=await files.version(resource.path);check();selected={path:resource.path,sha256:version.sha256};}
-          const opened=await fileSession.open(selected,authority,adopt);currentDocument=opened.documentId;if(opened.sourceRetained)await bindNative(currentDocument,resource.path);status.textContent=(files.temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path;
+          const opened=await fileSession.open(selected,authority,adopt);currentDocument=opened.documentId;if(opened.sourceRetained)await bindNative(currentDocument,resource.path);showStatus((files.temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path);
         }else if(imported){if(typeof imported.name!=='string'||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX/3)*4)throw Error('Invalid presentation import.');
-          const text=atob(imported.data),bytes=Uint8Array.from(text,c=>c.charCodeAt(0));const result=await adopt(imported.name,bytes);currentDocument=result.documentId;await hostCommand('host.unbind');status.textContent=(files.temporary ? 'Imported presentation. Use Save As to keep it in this tab.' : 'Imported presentation; use Save As to save it to your account.');
-        }else{if(template&&Object.keys(template).length)await hostCommand('host.newInitial',template);status.textContent=(files.temporary ? 'New temporary presentation. Save to Files in this tab.' : 'New presentation; not saved to your account.');}}
+          const text=atob(imported.data),bytes=Uint8Array.from(text,c=>c.charCodeAt(0));const result=await adopt(imported.name,bytes);currentDocument=result.documentId;await hostCommand('host.unbind');showStatus((files.temporary ? 'Imported presentation. Use Save As to keep it in this tab.' : 'Imported presentation; use Save As to save it to your account.'));
+        }else{if(template&&Object.keys(template).length)await hostCommand('host.newInitial',template);showStatus((files.temporary ? 'New temporary presentation. Save to Files in this tab.' : 'New presentation; not saved to your account.'));}}
       await inspectNative();await api().request('engine.execute',{documentId:currentDocument,command:'app.backstage',params:{on:false}});check();await inspectNative();
-      loaded=true;phase='ready';frame.inert=false;observeAutosave();clearTimeout(startupTimer);startup.resolve();changed();schedule();imported=null;
-    }catch(error){if(!disposed){phase='unavailable';notify(Error('Could not open '+(resource?.path||'this presentation')+': '+error.message));retryButton.textContent='Retry';retryButton.hidden=false;startup.reject(error);}throw error;
+      loaded=true;phase='ready';frame.inert=false;autoToggle.disabled=false;observeAutosave();clearTimeout(startupTimer);startup.resolve();changed();schedule();imported=null;
+    }catch(error){
+      if(!disposed&&!nativeInvalidated){
+        clearTimeout(startupTimer);phase='unavailable';frame.inert=true;
+        try{
+          check();
+          warning='Could not open '+(resource?.path||imported?.name||'this presentation')+': '+error.message;
+          retryButton.textContent='Retry';retryButton.hidden=false;
+        }catch{
+          if(!nativeInvalidated)warning='This session ended. Close this window.';
+        }
+        showStatus(warning);startup.reject(error);
+      }
+      throw error;
     }finally{initializing=false;if(!disposed)changed();}}
   function schedule(){clearTimeout(timer);if(disposed||!loaded||paused)return;timer=setTimeout(()=>void checkpoint().catch(notify),1200);}
   function checkpoint(){const work=async()=>{check();if(!loaded||paused||initializing)return null;await inspectNative();await persistProfile();if(!recovery)return null;
@@ -153,7 +191,10 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
       if(capturedBinding.documentId!==currentDocument||capturedBinding.path!==bindingSnapshot().path||capturedBinding.revision!==bindingSnapshot().revision)throw Error('Document changed during recovery capture.');
       const record={path:capturedBinding.path,revision:capturedBinding.revision,snapshot:captured};await recovery.write(record);check();recoveryState='saved';return record;};
     checkpointTail=checkpointTail.catch(()=>{}).then(work).catch(error=>{recoveryState='failed';throw error;});return checkpointTail;}
-  async function execute(request,caller){check();if(caller==null)throw Error('Explicit caller authorization required.');const text=JSON.stringify(request);if(!text||text.length>65536)throw Error('Invalid bounded command request.');const captured=JSON.parse(text);await startup.promise;check();await inspectNative();
+  async function execute(request,caller){check();if(caller==null)throw Error('Explicit caller authorization required.');const text=JSON.stringify(request);if(!text||text.length>65536)throw Error('Invalid bounded command request.');const captured=JSON.parse(text);
+    // ready describes the first attempt. After Retry authorize against the current binding.
+    if(!loaded)await startup.promise;
+    check();await inspectNative();
     const resourceId=binding()?.path||'draft:'+currentDocument;
     if(!loaded||paused||captured.instanceId!==instanceId||captured.sessionId!==sessionId||captured.documentId!==currentDocument||!identity(captured.documentId)||captured.resourceId!==resourceId||typeof captured.command!=='string')throw Error('Exact instance, session, native document and account resource required.');
     if(captured.command.startsWith('host.')||['file.openBytes','file.adopt','file.recovery.open','file.recovery.save','file.recovery.list','file.import'].includes(captured.command))throw Error('This operation belongs to the document host.');
@@ -167,7 +208,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
     // The integrated caller checks and consumes a one-use capability at this
     // point. Keep its admission and native dispatch in the same turn.
     if (!delegated) await inspectNative();
-    if(captured.documentId!==currentDocument||(binding()?.path||'draft:'+currentDocument)!==resourceId)throw Error('Document changed during authorization.');
+    if(!loaded||paused||captured.documentId!==currentDocument||(binding()?.path||'draft:'+currentDocument)!==resourceId)throw Error('Document changed during authorization.');
     if(['file.new','file.open','file.close','file.saveAs'].includes(captured.command)){if(captured.command==='file.saveAs'&&!args.path)throw Error('Programmatic Save As requires an account path.');return hostAction(captured.command,args);}
     if(captured.command==='file.save'){if(Object.keys(args).length)throw Error('Use Save As for destination changes.');return saveDocument();}
     if(captured.command.startsWith('file.'))throw Error('Use the native File controls for this operation.');
@@ -197,7 +238,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   });
   function message(event){if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;const data=event.data;try{check();}catch(error){notify(error);return;}
     if(data.type==='deckcraft:ready'&&!nativeReady){nativeDocument=frame.contentDocument;nativeReady=true;if(data.openResult!==true){notify(Error('Correlated file adoption unavailable.'));startup.reject(Error('Correlated file adoption unavailable.'));return;}post('host',{version:'1'});void initialize().catch(notify);return;}
-    if(data.type==='deckcraft:opened'||data.type==='deckcraft:failed'&&opens.has(data.id)){const entry=opens.get(data.id);if(!entry)return;opens.delete(data.id);clearTimeout(entry.timer);if(data.type==='deckcraft:opened')entry.resolve({documentId:data.documentId,revision:data.revision,sourceRetained:data.sourceRetained});else entry.reject(Error(String(data.error||'Presentation could not be opened.')));return;}
+    if(data.type==='deckcraft:opened'||data.type==='deckcraft:failed'&&data.id!=null){const entry=opens.get(data.id);if(!entry)return;opens.delete(data.id);clearTimeout(entry.timer);if(data.type==='deckcraft:opened')entry.resolve({documentId:data.documentId,revision:data.revision,sourceRetained:data.sourceRetained});else entry.reject(Error(String(data.error||'Presentation could not be opened.')));return;}
     if(data.type==='deckcraft:save'){void save(data).catch(notify);return;}
     if(data.type==='deckcraft:document-request'){void(async()=>{await inspectNative();if(!identity(data.revision)||data.documentId!==currentDocument)throw Error('Stale native document request.');await hostAction(data.command,structuredClone(data.params||{}));})().catch(notify);}
     if(data.type==='deckcraft:dirty')void inspectNative().catch(notify);

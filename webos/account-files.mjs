@@ -28,7 +28,9 @@ export function createFileSession({instanceId, sessionId, files, authorize, sign
     requireThat(pathValid(path) && SHA.test(sha256 || '') && typeof adopt === 'function', 'Exact account resource and saved revision required.');
     await allowed(authority, {operation: 'file.open', resourceId: path, expectedRevision: sha256});
     const opened = await files.read(path); check();
-    requireThat(opened?.sha256 === sha256 && opened.data instanceof Uint8Array && opened.data.byteLength <= MAX_FILE, 'Account file changed before opening; refresh Files.');
+    requireThat(opened?.sha256 === sha256, 'File changed before opening. Close this window, refresh Files, then open the file again.');
+    requireThat(opened.data instanceof Uint8Array, 'File contents are unavailable.');
+    requireThat(opened.data.byteLength <= MAX_FILE, 'File exceeds 128 MiB.');
     // adopt must resolve the correlated native open result, never active-document inspection.
     const outcome = await adopt(path.split('/').at(-1), opened.data); check();
     requireThat(opaque(outcome?.documentId) && opaque(outcome?.revision) && typeof outcome.sourceRetained === 'boolean', 'Invalid native adoption result.');

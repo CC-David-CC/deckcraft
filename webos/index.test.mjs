@@ -48,14 +48,14 @@ function fixture(options={}) {
   }};
   Object.assign(document,{hidden:false,body:new Element('body'),createElement(tag){const node=new Element(tag);if(tag==='iframe'){
       frame=node;const canvas=new Element('canvas');node.contentDocument={querySelector:()=>canvas};node.contentWindow={deckcraft:native,focus(){},postMessage(data){
-        calls.push(['post',data.type]);if(data.type==='deckcraft:open'){adoptions++;queueMicrotask(()=>dispatch({type:'deckcraft:opened',id:data.id,documentId:'11',revision:state.revision,sourceRetained:true}));}
+        calls.push(['post',data.type]);if(data.type==='deckcraft:open'){adoptions++;if(options.open)return options.open(data.id);queueMicrotask(()=>dispatch({type:'deckcraft:opened',id:data.id,documentId:'11',revision:state.revision,sourceRetained:true}));}
         if(data.type==='deckcraft:save-failed')delete state.pendingSaves[data.id];
       }};
       Object.defineProperty(node,'src',{set(value){if(value!=='about:blank')queueMicrotask(()=>dispatch({type:'deckcraft:ready',openResult:true}));}});
     }return node;}});
   globalThis.document=document;globalThis.window=listeners;globalThis.location={origin:'https://webos.test',href:'https://webos.test/'};
   const profiles=options.profiles??new Map();globalThis.localStorage={getItem:key=>profiles.get(key)??null,setItem:(key,value)=>profiles.set(key,value)};
-  const files={check(){options.checkAccount?.();},async read(path){calls.push(['read',path]);if(options.readError)throw Error('Source unavailable');return {sha256:SHA,data:Uint8Array.of(9)};},async version(){return {sha256:SHA};},async write(path,blob,expected){calls.push(['write',path,expected]);if(options.write)await options.write(path,blob,expected);server.set(path,new Uint8Array(await blob.arrayBuffer()));return {sha256:NEXT};},async list(){return {entries:[]};}};
+  const files={temporary:options.temporary===true,check(){options.checkAccount?.();},async read(path){calls.push(['read',path]);if(options.readError)throw Error('Source unavailable');if(options.read)return options.read(path);return {sha256:SHA,data:Uint8Array.of(9)};},async version(){return {sha256:SHA};},async write(path,blob,expected){calls.push(['write',path,expected]);if(options.write)await options.write(path,blob,expected);server.set(path,new Uint8Array(await blob.arrayBuffer()));return {sha256:NEXT};},async list(path){return options.list?options.list(path):{entries:[]};}};
   const view=mount({instanceId:'view',sessionId:'session',files,authority:human,authorize:async(caller,target)=>{authorizations.push(target);if(options.authorize)return options.authorize(caller,target);return caller===human;},url:'https://webos.test/deckcraft/',profileId:'account-A',...options.mount});
   const target=()=>({instanceId:'view',sessionId:'session',documentId:'11',resourceId:state.documents[0].path||'draft:11'});
   return {view,state,calls,server,profiles,authorizations,dispatch,target,document,get adoptions(){return adoptions;}};
@@ -267,4 +267,164 @@ test('automatic retry is restricted to verified no-write429 responses',async()=>
       if(expected==='retrying')assert(save.nextAt-performance.now()>70_000);
     }finally{f.view.dispose();}
   }
+});
+
+const trial={path:'Talks/Trial.pptx',sha256:SHA};
+function statusOf(view){return view.element.children[1].children[0];}
+
+for(const temporary of [false,true])test((temporary?'Guest':'Account')+' Retry restores the exact file and exposes accessible loading and error feedback',async t=>{
+  const agent={},bindings=[],profiles=new Map();
+  const options={temporary,readError:true,profiles,mount:{resource:trial},authorize:(caller,target)=>caller===human||
+    !temporary&&caller===agent&&target.operation==='document.inspect'};
+  const f=fixture(options);t.after(()=>f.view.dispose());
+  const [frame,footer,retry]=f.view.element.children,status=statusOf(f.view);
+  f.view.fileBinding.subscribe(binding=>{if(binding.loaded)bindings.push(binding);});
+  await assert.rejects(f.view.ready,/Source unavailable/);await sleep(0);
+  assert.equal(frame.inert,true);assert.equal(retry.hidden,false);assert.equal(footer.children[1].disabled,true);
+  assert.equal(retry.textContent,'Retry');assert.equal(retry.type,'button');
+  assert.equal(status.role,'status');assert.equal(status['aria-atomic'],'true');
+  assert.equal(status.textContent,'Could not open Talks/Trial.pptx: Source unavailable');
+  assert.equal(status.title,status.textContent);assert.match(status.style.cssText,/overflow-wrap:anywhere/);
+  assert.deepEqual(bindings,[]);
+  options.readError=false;retry.click();retry.click();
+  await until(()=>f.view.fileBinding.snapshot().loaded);
+  assert.equal(retry.hidden,true);assert.equal(frame.inert,false);assert.equal(footer.children[1].disabled,false);
+  assert.equal(status.title,(temporary?'Opened in this tab: ':'Opened account file: ')+trial.path);
+  assert.equal(status.title,status.textContent);
+  assert.ok(bindings.length>0);
+  for(const b of bindings)assert.deepEqual(b,{loaded:true,path:trial.path,documentId:'11',revision:SHA});
+  assert.equal(f.adoptions,1);assert.equal(f.calls.filter(([k])=>k==='read').length,2);
+  const request={...f.target(),command:'document.inspect',args:{}};
+  assert.deepEqual(await f.view.execute(request,human),{path:trial.path});
+  if(temporary){
+    await assert.rejects(f.view.execute(request,agent),/denied/);
+    await f.view.checkpoint();assert.equal(profiles.size,0);
+  }else assert.deepEqual(await f.view.execute(request,agent),{path:trial.path});
+  assert.equal(f.calls.filter(([,m])=>m==='document.inspect').length,temporary?1:2);
+  assert.equal(f.server.size,0);
+});
+
+test('Retry honors delegated scope, native slide ID and all captured identities',async t=>{
+  const agent={},options={readError:true,mount:{resource:trial},
+    authorize:(caller,target)=>caller===human||caller===agent&&target.operation==='slide.notes'&&target.resourceId===trial.path};
+  const f=fixture(options);t.after(()=>f.view.dispose());await assert.rejects(f.view.ready,/Source unavailable/);
+  options.readError=false;await f.view.retry();
+  const request={...f.target(),command:'slide.notes',args:{slideId:19,text:'Test notes'}};
+  for(const changed of [{instanceId:'other'},{sessionId:'prior'},{documentId:'12'},{resourceId:'draft:11'}])
+    await assert.rejects(f.view.execute({...request,...changed},agent),/Exact/);
+  await assert.rejects(f.view.execute(request,{}),/denied/);
+  await assert.rejects(f.view.execute({...request,command:'file.save',args:{}},agent),/command contract/);
+  await assert.rejects(f.view.execute({...request,args:{slideId:0,text:'invalid'}},agent),/command contract/);
+  for(const caller of [human,agent])await f.view.execute(request,caller);
+  const expected=['native','engine.execute',{documentId:'11',command:'slide.notes',params:request.args}];
+  assert.deepEqual(f.calls.filter(([,m,p])=>m==='engine.execute'&&p.command==='slide.notes'),[expected,expected]);
+  assert.equal(f.server.size,0);
+});
+
+test('Retry keeps the requested revision and offers a fresh window when the file changed',async t=>{
+  const f=fixture({mount:{resource:{path:trial.path,sha256:NEXT}}});t.after(()=>f.view.dispose());
+  await assert.rejects(f.view.ready,/changed before opening/);
+  await assert.rejects(f.view.retry(),/changed before opening/);
+  assert.match(statusOf(f.view).textContent,/Trial\.pptx: File changed.*Close this window, refresh Files, then open the file again/);
+  assert.deepEqual(f.authorizations.map(v=>v.expectedRevision),[NEXT,NEXT]);
+  assert.equal(f.adoptions,0);assert.equal(f.server.size,0);assert.equal(f.view.fileBinding.snapshot().loaded,false);
+  assert.equal(await f.view.requestClose(),true);
+});
+
+test('Unreadable content at the expected revision stays unbound without a stale-file diagnosis',async t=>{
+  const f=fixture({mount:{resource:trial},read:async()=>({sha256:SHA,data:null})});t.after(()=>f.view.dispose());
+  await assert.rejects(f.view.ready,/File contents are unavailable/);
+  assert.doesNotMatch(statusOf(f.view).title,/changed/);
+  assert.equal(f.adoptions,0);assert.equal(f.view.fileBinding.snapshot().loaded,false);
+});
+
+test('A late adoption reply cannot fail or bind the next Retry',async t=>{
+  const ids=[],f=fixture({mount:{resource:trial},open:id=>ids.push(id)});t.after(()=>f.view.dispose());
+  await until(()=>ids.length===1);
+  f.dispatch({type:'deckcraft:failed',id:ids[0],error:'Could not read slide data'});
+  await assert.rejects(f.view.ready,/slide data/);
+  const retry=f.view.retry();await until(()=>ids.length===2);assert.notEqual(ids[0],ids[1]);
+  f.dispatch({type:'deckcraft:failed',id:ids[0],error:'Late failure'});
+  f.dispatch({type:'deckcraft:opened',id:ids[0],documentId:'44',revision:'1',sourceRetained:true});
+  assert.equal((await f.view.inspect()).phase,'loading');
+  assert.equal(f.view.fileBinding.snapshot().loaded,false);assert.doesNotMatch(statusOf(f.view).title,/Late failure/);
+  f.dispatch({type:'deckcraft:opened',id:ids[1],documentId:'11',revision:'1',sourceRetained:true});await retry;
+  assert.equal(f.view.fileBinding.snapshot().loaded,true);assert.equal(f.view.fileBinding.snapshot().path,trial.path);
+  assert.deepEqual((await f.view.inspect()).accountFiles.bindings,[{documentId:'11',path:trial.path,sha256:SHA}]);
+});
+
+for(const reason of ['revoked','replaced'])test('A late Retry read cannot adopt into a '+reason+' session or revive Retry',async t=>{
+  let release,revoked=false;
+  const options={mount:{resource:trial},readError:true,read:()=>new Promise(resolve=>release=resolve),
+    checkAccount(){if(revoked)throw new DOMException('Revoked session','AbortError');}};
+  const f=fixture(options);t.after(()=>f.view.dispose());await assert.rejects(f.view.ready,/Source unavailable/);
+  options.readError=false;const retry=f.view.retry();await until(()=>release);
+  const [frame,,button]=f.view.element.children;
+  if(reason==='revoked')revoked=true;
+  else {frame.contentDocument={querySelector:()=>null};frame.dispatchEvent(new Event('load'));}
+  release({sha256:SHA,data:Uint8Array.of(5)});await assert.rejects(retry,/Revoked session|unavailable/);await sleep(0);
+  assert.equal(f.adoptions,0);assert.equal(f.server.size,0);
+  assert.equal(f.view.fileBinding.snapshot().loaded,false);assert.equal(button.hidden,true);assert.equal(frame.inert,true);
+  assert.doesNotMatch(statusOf(f.view).textContent,/Trial\.pptx/);
+});
+
+test('A delegated edit authorized after a pause must not reach the native presentation',async t=>{
+  let grant;const agent={},options={mount:{resource:trial},readError:true,authorize:caller=>caller===human||caller===agent&&new Promise(resolve=>grant=resolve)};
+  const f=fixture(options);t.after(()=>f.view.dispose());await assert.rejects(f.view.ready,/Source unavailable/);
+  options.readError=false;await f.view.retry();
+  const edit=f.view.execute({...f.target(),command:'slide.notes',args:{slideId:1,text:'Paused'}},agent);
+  await until(()=>grant);const lease=await f.view.lifecycle.quiesce();
+  grant(true);await assert.rejects(edit,/changed during authorization/);
+  assert.equal(f.calls.some(([,m,p])=>m==='engine.execute'&&p.command==='slide.notes'),false);lease.release();
+});
+
+for(const temporary of [false,true])test((temporary?'Temporary':'Account')+' unknown close-save keeps the warning and the duplicate-write guard',async t=>{
+  const f=fixture({temporary,mount:{resource:trial},async write(){throw Object.assign(Error('No receipt'),{outcome:'unknown'});}});
+  t.after(()=>f.view.dispose());await f.view.ready;
+  await f.view.execute({...f.target(),command:'slide.new'},human);
+  const close=f.view.requestClose();await choose(f.view,'close','Save');assert.equal(await close,false);
+  const status=statusOf(f.view),warning=status.textContent;
+  assert.match(warning,/Save outcome unknown.*Trial\.pptx.*before retrying.*No receipt/);
+  assert.match(warning,temporary?/Files in this tab/:/My files/);
+  assert.equal((await f.view.inspect()).accountFiles.pending[0].state,'unknown');
+  assert.equal(f.view.lifecycle.snapshot().pending,true);assert.equal(await f.view.requestClose(),false);
+  await assert.rejects(f.view.execute({...f.target(),command:'file.save'},human),/pending|unknown/);
+  const toggle=f.view.element.children[1].children[1];toggle.click();toggle.click();await sleep(0);
+  assert.equal(status.textContent,warning);assert.equal(status.title,warning);
+  assert.equal(f.calls.filter(([k])=>k==='write').length,1);assert.equal(f.server.size,0);
+});
+
+test('Open offers in-place Retry for root and subfolders, without activating stale results',async t=>{
+  const lists=[],activated=[];
+  const f=fixture({mount:{openFile:entry=>activated.push(entry)},list:async path=>{
+    lists.push(path);
+    if(lists.length%2)throw Error('Folder unavailable');
+    return {entries:[path?{name:'Deck.pptx'}:{name:'Talks',directory:true}]};
+  }});
+  t.after(()=>f.view.dispose());await f.view.ready;
+  const open=f.view.execute({...f.target(),command:'file.open'},human);
+  const dialog=await until(()=>f.view.element.children.find(n=>n.dataset.kind==='open'));
+  const [breadcrumb,up,list,status,retry]=dialog.children[1].children;
+  assert.equal(status.role,'status');assert.equal(retry.textContent,'Retry');
+  await until(()=>!retry.hidden);assert.match(status.textContent,/Folder unavailable/);assert.equal(list.children.length,0);
+  retry.click();retry.click();await until(()=>list.children.length===1);
+  const first=list.children[0];first.click();await until(()=>!retry.hidden);
+  assert.equal(list.children.length,0);assert.match(breadcrumb.textContent,/Talks/);assert.equal(up.disabled,false);
+  first.click();assert.deepEqual(activated,[]);assert.deepEqual(lists,['','','Talks']);
+  retry.click();await until(()=>list.children.length===1);list.children[0].click();await open;
+  assert.deepEqual(lists,['','','Talks','Talks']);assert.deepEqual(activated,[{path:'Talks/Deck.pptx',sha256:SHA}]);
+  assert.equal(f.view.fileBinding.snapshot().path,null);
+});
+
+test('Cancelled temporary folder Retry ignores a result delivered after the dialog closes',async t=>{
+  let release,reads=0;const f=fixture({temporary:true,list:async()=>{if(!reads++)throw Error('Try again');return new Promise(resolve=>release=resolve);}});
+  t.after(()=>f.view.dispose());await f.view.ready;
+  const open=f.view.execute({...f.target(),command:'file.open'},human);
+  const dialog=await until(()=>f.view.element.children.find(n=>n.dataset.kind==='open'));
+  const [breadcrumb,,list,,retry]=dialog.children[1].children;
+  assert.equal(breadcrumb.textContent,'Files in this tab');await until(()=>!retry.hidden);
+  retry.click();await until(()=>release);dialog.children[2].children.find(n=>n.textContent==='Cancel').click();
+  assert.deepEqual(await open,{status:'cancelled'});
+  release({entries:[{name:'Late.pptx'}]});await sleep(0);
+  assert.equal(list.children.length,0);assert.equal(f.adoptions,0);assert.equal(f.server.size,0);
 });
