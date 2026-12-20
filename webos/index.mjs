@@ -26,7 +26,14 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   const element=document.createElement('div'),frame=document.createElement('iframe'),status=document.createElement('div'),retryButton=document.createElement('button'),statusBar=document.createElement('footer'),autoToggle=document.createElement('button');
   element.className='webos-deckcraft';element.style.cssText='display:flex;flex-direction:column;width:100%;height:100%;min-height:0';
   frame.title='DeckCraft presentation';frame.style.cssText='flex:1;width:100%;min-height:0;border:0';frame.allow='clipboard-read; clipboard-write; fullscreen';frame.inert=true;
-  status.setAttribute('role','status');status.style.cssText='flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';statusBar.style.cssText='display:flex;align-items:center;gap:8px;flex:none;margin:0';autoToggle.type='button';autoToggle.textContent='AutoSave: On';autoToggle.setAttribute('aria-pressed','true');autoToggle.title='Save finished edits to the current account file after a debounce. Browser recovery stays on.';statusBar.append(status,autoToggle);retryButton.textContent='Retry';retryButton.hidden=true;element.append(frame,statusBar,retryButton);
+  // A touch user cannot hover to read an abbreviated path. Wrap ordinary names
+  // and keep long paths scrollable without pushing the editor off the screen.
+  status.setAttribute('role','status');
+  status.tabIndex=0;
+  status.style.cssText='flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;max-height:3.75em;overflow:auto';
+  statusBar.style.cssText='display:flex;align-items:center;gap:8px;flex:none;margin:0';
+  autoToggle.style.flex='none';
+  autoToggle.type='button';autoToggle.textContent='AutoSave: On';autoToggle.setAttribute('aria-pressed','true');autoToggle.title='Save finished edits to the current account file after a debounce. Browser recovery stays on.';statusBar.append(status,autoToggle);retryButton.textContent='Retry';retryButton.hidden=true;element.append(frame,statusBar,retryButton);
   const abort=new AbortController(),fileSession=createFileSession({instanceId,sessionId,files,authorize,signal:abort.signal}),startup=deferred(),opens=new Map(),completions=new Map(),destinations=new Map(),listeners=new Set(),bindingListeners=new Set(),nativeWaiters=new Set();
   let phase='loading',disposed=false,initializing=false,nativeReady=false,configured=false,loaded=false,native=null,currentDocument=null,fingerprint='',lifecycleRevision=0,closeIntent=null,paused=false,lease=null,timer,poll,checkpointTail=Promise.resolve(),needsCopy=false,recoveryState=recovery?'ready':'unavailable',nextOpen=1,saveChoosing=false,commandPending=0,preparedDestination=null,lastProfileText=null,autoPending=false,autosaveBlock=null,autosave=null,lastAutosaveState='idle',pauseToken=null,autosaveEnabled=true,nativeDocument=null,nativeInvalidated=false;
   let stepHeld=false, writerSave=null, inputGeneration=0;
@@ -224,6 +231,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   if(typeof registerChatEditor==='function'){
     const cursor=document.createElement('output');
     cursor.className='webos-deckcraft-agent';cursor.setAttribute('aria-live','polite');
+    cursor.style.cssText='min-width:0;max-width:32%;overflow-wrap:anywhere';
     statusBar.append(cursor);
     let cursorOwner;
     const read=async()=>{

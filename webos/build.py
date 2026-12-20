@@ -28,6 +28,33 @@ def external(value):
     return path
 
 
+def remap_compiler_paths(env, target, fonts):
+    """Give both the WebAssembly and registry builds stable diagnostic paths."""
+    home = Path(env.get('HOME') or Path.home())
+    inputs = [
+        (home, 'home'),
+        (env.get('CARGO_HOME') or home / '.cargo', 'cargo'),
+        (env.get('RUSTUP_HOME') or home / '.rustup', 'rustup'),
+        (env.get('CRAFT_I18N_DIR'), 'translations'),
+        (ROOT, 'source'), (target, 'target'), (fonts, 'fonts'),
+    ]
+    if env.get('RUSTC'):
+        inputs.append((Path(env['RUSTC']).resolve().parent.parent, 'toolchain'))
+    paths = {}
+    for directory, label in inputs:
+        if not directory:
+            continue
+        local = Path(directory).absolute()
+        for path in (local, local.resolve()):
+            if path != path.parent:
+                paths[str(path)] = label
+    # rustc uses the last matching rule. Keep a nested Cargo cache distinct
+    # from HOME and preserve spaces in paths with Cargo's encoded separator.
+    env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(
+        f'--remap-path-prefix={path}=/webos/{paths[path]}' for path in sorted(paths, key=len)
+    )
+
+
 def fonts_input(path):
     if git(path, 'rev-parse', 'HEAD') != FONT_PIN or git(path, 'status', '--porcelain'):
         raise ValueError('A clean source-pinned fonts checkout is required')
@@ -130,8 +157,10 @@ def main():
     env['RUSTC'] = subprocess.check_output(['rustup', 'which', '--toolchain', TOOLCHAIN, 'rustc'], env=env, text=True).strip()
     env['RUSTDOC'] = subprocess.check_output(['rustup', 'which', '--toolchain', TOOLCHAIN, 'rustdoc'], env=env, text=True).strip()
     env['RUSTC_WRAPPER'] = env['RUSTC_WORKSPACE_WRAPPER'] = ''
+    remap_compiler_paths(env, target, args.fonts)
     tools = {name: subprocess.check_output([name, '--version'], env=env, text=True).strip() for name in ['cargo', 'wasm-bindgen']}
     tools['rustc'] = subprocess.check_output([env['RUSTC'], '--version', '--verbose'], env=env, text=True).strip()
+    tools['buildConfiguration'] = {'remapSourcePaths': True, 'jobs': args.jobs}
     if tools['wasm-bindgen'] != 'wasm-bindgen ' + BINDGEN:
         parser.error('The lockfile requires wasm-bindgen ' + BINDGEN)
     for root, url in [(args.craft_libs_origin, 'https://github.com/storytold/craft-libs'), (args.egui_origin, 'https://github.com/storytold/egui.git'), (args.winit_origin, 'https://github.com/storytold/winit.git')]:

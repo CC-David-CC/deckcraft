@@ -484,7 +484,16 @@ impl SlideApp {
         };
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
-        AppShell::new(WindowKey::main())
+        // Speaker notes use the bottom of the editor. Put notices inside the opposite
+        // corner of the body so a font warning does not cover the text being edited.
+        let shell = AppShell::new(WindowKey::main());
+        let shell = if editor && self.ui.view == ViewMode::Normal && self.ui.notes {
+            let rtl = craft::ui::runtime::env::Env::of(ui).direction.is_rtl();
+            shell.toast_alignment(if rtl { egui::Align2::LEFT_TOP } else { egui::Align2::RIGHT_TOP })
+        } else {
+            shell
+        };
+        shell
             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
             .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))

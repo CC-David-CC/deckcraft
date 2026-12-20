@@ -215,6 +215,12 @@ fn history_menu(app: &mut SlideApp, ui: &mut Ui) {
     } else {
         format!("{} · {}", t("Undo"), if shared { t("Shared") } else { t("Separate") })
     };
+    // A bar first lays out its trailing group off-screen. Measure the same
+    // button without registering a second interactive menu at that location.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        ui.add(egui::Button::new(label).sense(egui::Sense::hover()));
+        return;
+    }
     ui.menu_button(label, |ui| {
         ui.label(t("Human and agent undo history"));
         ui.radio_value(&mut shared, false, t("Separate"));

@@ -273,3 +273,51 @@ fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
     let reopened = deckcraft_engine::cmd::file::loaded_file(name, &written).unwrap();
     assert_eq!(reopened.doc.slides.len(), edited.slides.len());
 }
+/// The first layout after saving used to register two interactive Undo menus,
+/// drawing an ID warning over the one that accepts input.
+#[test]
+fn history_after_first_named_save() {
+    use egui_kittest::kittest::Queryable;
+    for width in [390.0, 1360.0] {
+        let (mut h, _) = host_app(false);
+        h.set_size(egui::vec2(width, 753.0));
+        h.ctx.options_mut(|opt| opt.warn_on_id_clash = true);
+        h.run_steps(2);
+        edit(h.state_mut());
+        h.state_mut().save_as_dialog("pptx");
+        for _ in 0..3 {
+            h.run_steps(1);
+            for shape in &h.output().shapes {
+                if let egui::Shape::Text(t) = &shape.shape {
+                    assert!(!t.galley.text().contains("use of widget ID"), "{}", t.galley.text());
+                }
+            }
+        }
+        for (choice, shared) in [("Shared", true), ("Separate", false)] {
+            if h.query_by_label("Human and agent undo history").is_none() {
+                let history = h.query_all_by_label_contains("Undo").max_by_key(|n| n.rect().center().y as i32).expect("history menu");
+                history.click();
+                h.run_steps(3);
+            }
+            h.get_by_label(choice).click();
+            h.run_steps(3);
+            assert_eq!(h.state().session.active().unwrap().shared_history(), shared);
+        }
+    }
+}
+
+#[test]
+fn a_notice_keeps_speaker_notes_readable() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, _) = host_app(false);
+    h.set_size(egui::vec2(390.0, 753.0));
+    h.state_mut().ui.notes = true;
+    let warning = "The requested font is unavailable. The text is shown in a similar font.";
+    h.state_mut().notify(warning);
+    h.run_steps(4);
+    let notes = h.query_all_by_role(Role::MultilineTextInput).next().expect("speaker notes").rect();
+    let message = h.get_by_label_contains(warning).rect();
+    let close = h.get_by_label("Dismiss").rect();
+    assert!(message.union(close).max.y < notes.min.y, "the notice covers speaker notes");
+}

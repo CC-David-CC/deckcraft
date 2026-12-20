@@ -137,12 +137,15 @@ python3 webos/build.py --output "$ARTIFACT" --target-dir "$DECKCRAFT_TARGET" \
   --egui-origin "$EGUI_ORIGIN" --winit-origin "$WINIT_ORIGIN" --jobs 8
 ```
 
-Rust is pinned to nightly-2026-11-16; wasm-bindgen CLI must match lockfile0.2.129.
-The recipe uses direct Cargo and wasm-bindgen, requires offline dependencies, and
-packages the actual WASM/snippets/bootstrap/CSS graph and notices without changing
-CSP. `craft-web-host` alone uses maintained commit
-`94981849457596b032355f74144cdd91c04d5df5` from an explicit local provider; this is
-not represented as a public upstream commit. Other historical library pins remain.
+Rust is pinned to nightly-2026-11-16 and wasm-bindgen CLI to 0.2.129.
+The development build uses offline Cargo, the exact revisions from Cargo.lock
+and wasm-bindgen. It packages the WASM, snippets, bootstrap, CSS and notices.
+Both the browser and native registry builds remap local Rust source locations
+to paths under `/webos`. The receipt records this in
+`tools.buildConfiguration.remapSourcePaths`. The generated tool descriptions
+are kept byte for byte. Run the compiler checks with
+`python3 -B -m unittest discover -s webos/tests`.
+
 A component build receipt hashes the complete graph. Compiler and test outputs
 must remain outside source and web roots.
 
