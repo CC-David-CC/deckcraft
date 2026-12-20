@@ -146,6 +146,8 @@ app logs to the browser console instead.
 
 ## DeckCraft in WebOS
 
+[Try the two-slide speaker notes task in the browser QCodex 0.179 review](docs/browser-qcodex-179.md)
+
 In a presentation, select **Notes** and type below the slide. The browser
 release brings the active line into view as you type. Ctrl+Home and Ctrl+End
 move between the beginning and end of the note. Scroll back to read an
