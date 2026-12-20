@@ -127,35 +127,54 @@ credits remain, as do plain-text upstream attribution and original mark terms.
 
 ## Portable browser build
 
-Use a clean reviewed app source checkout after its native gates. The recipe takes
-explicit clean font input at `webos/craft-fonts.rev`, three self-contained bare Git
-providers, a separate compiler target and a new external artifact directory:
+Use a clean reviewed app checkout after its native gates. Supply the clean
+font checkout pinned in `webos/craft-fonts.rev`, three self-contained bare Git
+providers, a prepared offline Cargo home, a separate compiler target and a new
+external artifact directory. Use absolute paths.
 
 ```sh
-python3 webos/build.py --output "$ARTIFACT" --target-dir "$DECKCRAFT_TARGET" \
+python3 -IB webos/build.py --profile release --output "$ARTIFACT" --target-dir "$DECKCRAFT_TARGET" \
   --fonts "$CRAFT_FONTS" --craft-libs-origin "$CRAFT_LIBS_ORIGIN" \
-  --egui-origin "$EGUI_ORIGIN" --winit-origin "$WINIT_ORIGIN" --jobs 8
+  --egui-origin "$EGUI_ORIGIN" --winit-origin "$WINIT_ORIGIN" --jobs 6
 ```
 
-Rust is pinned to nightly-2026-11-16 and wasm-bindgen CLI to 0.2.129.
-The development build uses offline Cargo, the exact revisions from Cargo.lock
-and wasm-bindgen. It packages the WASM, snippets, bootstrap, CSS and notices.
-Both the browser and native registry builds remap local Rust source locations
-to paths under `/webos`. The receipt records this in
-`tools.buildConfiguration.remapSourcePaths`. The generated tool descriptions
-are kept byte for byte. Run the compiler checks with
-`python3 -B -m unittest discover -s webos/tests`.
+The builder uses `nightly-2026-11-16`, `wasm-bindgen 0.2.129` and the exact
+revisions in `Cargo.lock`. Both builds run locked and offline. Omit `--profile`
+or pass `--profile development` for the default browser build. It uses the
+`wasm32-unknown-unknown/debug` output and keeps the WASM name section for
+symbolic stack traces.
 
-A component build receipt hashes the complete graph. Compiler and test outputs
-must remain outside source and web roots.
+`--profile release` passes `--release` to the browser build and reads
+`wasm32-unknown-unknown/release/deckcraft-web.wasm`. It uses the checked-in
+release settings, disables incremental compilation, drops inherited Cargo
+profile overrides and rejects Cargo configuration with profile tables or
+includes. Only this profile passes `--remove-name-section` to wasm-bindgen.
+This reduces download size but may leave function indices in stack traces.
+The native registry generator keeps its development profile in both cases.
+
+Use stable mount paths when repeating a build. The browser and registry
+builds remap local Rust source paths under `/webos`. The builder packages the
+WASM, snippets, bootstrap, CSS and notices and preserves the exact registry
+bytes. `component-build.json` records file hashes, source and packaging commits
+and the selected profile. Its `tools.buildConfiguration` records path remapping,
+the source Cargo configuration hash, profile overrides, `removeNameSection`
+and the incremental setting (null when Cargo chooses). Release requires the
+compiled and packaging commits to match. Keep compiler and test outputs outside
+source and web roots.
+
+Run `python3 -IB -m unittest discover -s webos/tests` with Cargo on `PATH`.
+The checks use a tiny offline Cargo project and simulated browser compiler
+outputs.
 
 ## Qualification gates
 
 `cargo xtask ci` is required before commits. Focused native tests cover canonical
 save/undo/later edits, explicit clean blank Save, generic-ack rejection, recovery
-with notes/media, pause leases, document requests and native profiles. Adapter
-regressions run with `node --test webos/*.test.mjs`; their synthetic endpoint is
-not native fidelity evidence.
+with notes/media, pause leases, document requests and native profiles. Run
+the synthetic adapter tests with `node --test webos/*.test.mjs`. In an isolated
+checkout without the workspace package link, set `WEBOS_RUNTIME_AUTOSAVE_MODULE`
+to the absolute path of `platform/runtime/src/account-autosave.mjs` in the
+selected WebOS source. Native fidelity needs separate verification.
 
 Actual-browser acceptance must independently create two slides with theme,
 title/body text, image and notes; Save/Save As/reopen/fresh-context retrieval;

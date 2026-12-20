@@ -13,6 +13,19 @@ ROOT = Path(__file__).resolve().parent.parent
 FONT_PIN = (ROOT / 'webos/craft-fonts.rev').read_text().strip()
 TOOLCHAIN = 'nightly-2026-11-16'
 BINDGEN = '0.2.129'
+PROFILE_DIRS = {'development': 'debug', 'release': 'release'}
+
+
+def check_release_config(cargo_home):
+    # Cargo merges configuration from its invocation directory, ancestors and home.
+    directories = [parent / '.cargo' for parent in (ROOT, *ROOT.parents)]
+    for directory in [*directories, ROOT / cargo_home]:
+        for name in ('config', 'config.toml'):
+            path = directory / name
+            if path.is_file():
+                config = tomllib.loads(path.read_text(encoding='utf-8'))
+                if 'profile' in config or 'include' in config:
+                    raise ValueError(f'Release requires Cargo configuration without profile overrides or includes: {path}')
 
 
 def git(root, *args):
@@ -99,7 +112,12 @@ def dependency_notices(output, craft_origin, egui_origin):
     return entries
 
 
-def finalize(output, fonts, tools, commit, craft_origin, egui_origin):
+def finalize(output, fonts, tools, commit, craft_origin, egui_origin, *, profile='development'):
+    if profile not in PROFILE_DIRS:
+        raise ValueError('Unknown browser profile')
+    packaging_commit = git(ROOT, 'rev-parse', 'HEAD')
+    if profile == 'release' and commit != packaging_commit:
+        raise ValueError('Release requires the same compiled and packaging source')
     notices = output / 'notices'
     notices.mkdir()
     for name in ['LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md']:
@@ -127,7 +145,8 @@ def finalize(output, fonts, tools, commit, craft_origin, egui_origin):
     if sum(entry['path'].endswith('.wasm') for entry in files) != 1:
         raise ValueError('Expected exactly one native application WASM')
     receipt = {'schema': 'webos-component-build/1', 'component': 'deckcraft', 'sourceCommit': commit,
-               'profile': 'development', 'tools': tools, 'buildInputs': {'fonts': fonts_input(fonts)},
+               'packagingSourceCommit': packaging_commit, 'profile': profile,
+               'tools': tools, 'buildInputs': {'fonts': fonts_input(fonts)},
                'cargoLockSHA256': hashlib.sha256((ROOT / 'Cargo.lock').read_bytes()).hexdigest(), 'files': files,
                'dependencyNotices': dependency_licences,
                'totalBytes': sum(f['bytes'] for f in files), 'qualification': 'Native browser graph only; account and presenter acceptance separate'}
@@ -140,6 +159,8 @@ def main():
     for name in ['output', 'target-dir', 'fonts', 'craft-libs-origin', 'egui-origin', 'winit-origin']:
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--jobs', type=int, choices=range(1, 17), default=8)
+    parser.add_argument('--profile', choices=PROFILE_DIRS, default='development',
+                        help='Cargo profile for the browser WASM (default: development)')
     args = parser.parse_args()
     output, target = external(args.output), external(args.target_dir)
     if output.exists() or output.is_relative_to(target) or target.is_relative_to(output):
@@ -151,7 +172,13 @@ def main():
     fonts_input(args.fonts)
     env = dict(os.environ, RUSTUP_TOOLCHAIN=TOOLCHAIN, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS=str(args.jobs),
                CARGO_PROFILE_DEV_DEBUG='0', CARGO_NET_OFFLINE='true', CRAFT_FONTS_DIR=str(args.fonts), CRAFT_FONTS_REQUIRED='1')
+    release = args.profile == 'release'
+    if release:
+        check_release_config(Path(env.get('CARGO_HOME') or Path.home() / '.cargo'))
+        env['CARGO_INCREMENTAL'] = '0'
     for key in list(env):
+        if release and key.startswith('CARGO_PROFILE_') and key != 'CARGO_PROFILE_DEV_DEBUG':
+            del env[key]
         if key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS', 'RUSTC_BOOTSTRAP') or key.startswith('CARGO_TARGET_') and key.endswith('_RUSTFLAGS'):
             env.pop(key, None)
     env['RUSTC'] = subprocess.check_output(['rustup', 'which', '--toolchain', TOOLCHAIN, 'rustc'], env=env, text=True).strip()
@@ -160,7 +187,12 @@ def main():
     remap_compiler_paths(env, target, args.fonts)
     tools = {name: subprocess.check_output([name, '--version'], env=env, text=True).strip() for name in ['cargo', 'wasm-bindgen']}
     tools['rustc'] = subprocess.check_output([env['RUSTC'], '--version', '--verbose'], env=env, text=True).strip()
-    tools['buildConfiguration'] = {'remapSourcePaths': True, 'jobs': args.jobs}
+    tools['buildConfiguration'] = {
+        'remapSourcePaths': True, 'jobs': args.jobs, 'incremental': env.get('CARGO_INCREMENTAL'),
+        'removeNameSection': release,
+        'profileOverrides': {key: value for key, value in env.items() if key.startswith('CARGO_PROFILE_')},
+        'sourceCargoConfigSHA256': hashlib.sha256((ROOT / '.cargo/config.toml').read_bytes()).hexdigest(),
+    }
     if tools['wasm-bindgen'] != 'wasm-bindgen ' + BINDGEN:
         parser.error('The lockfile requires wasm-bindgen ' + BINDGEN)
     for root, url in [(args.craft_libs_origin, 'https://github.com/storytold/craft-libs'), (args.egui_origin, 'https://github.com/storytold/egui.git'), (args.winit_origin, 'https://github.com/storytold/winit.git')]:
@@ -172,7 +204,11 @@ def main():
     env['CARGO_NET_GIT_FETCH_WITH_CLI'] = 'true'
     commit = git(ROOT, 'rev-parse', 'HEAD')
     os.umask(0o077)
-    subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'deckcraft-web', '--target', 'wasm32-unknown-unknown'], cwd=ROOT, env=env, check=True)
+    build = ['cargo', 'build']
+    if release:
+        build.append('--release')
+    subprocess.run(build + ['--locked', '--offline', '-p', 'deckcraft-web', '--target', 'wasm32-unknown-unknown'],
+                   cwd=ROOT, env=env, check=True)
     registry = subprocess.check_output(['cargo','run','--locked','--offline','--quiet',
         '-p','deckcraft-mcp','--example','webos_registry'],cwd=ROOT,env=env)
     entries = json.loads(registry)
@@ -180,7 +216,11 @@ def main():
         raise ValueError('Invalid DeckCraft registry')
     output.mkdir(mode=0o700)
     (output/'mcp-tools.json').write_bytes(registry)
-    subprocess.run(['wasm-bindgen', '--target', 'web', '--out-name', 'deckcraft', '--out-dir', str(output), str(target / 'wasm32-unknown-unknown/debug/deckcraft-web.wasm')], env=env, check=True)
+    wasm = target / 'wasm32-unknown-unknown' / PROFILE_DIRS[args.profile] / 'deckcraft-web.wasm'
+    bindgen = ['wasm-bindgen', '--target', 'web']
+    if release:
+        bindgen.append('--remove-name-section')
+    subprocess.run(bindgen + ['--out-name', 'deckcraft', '--out-dir', str(output), str(wasm)], env=env, check=True)
     # Type declarations are compiler outputs unnecessary for the browser graph.
     for path in output.glob('*.d.ts'):
         path.unlink()
@@ -190,7 +230,8 @@ def main():
     shutil.copy2(ROOT / 'assets/app-icon/deckcraft.ico', output / 'deckcraft.ico')
     if git(ROOT, 'rev-parse', 'HEAD') != commit or git(ROOT, 'status', '--porcelain'):
         raise RuntimeError('Source changed during build; candidate is unqualified')
-    receipt = finalize(output, args.fonts, tools, commit, args.craft_libs_origin, args.egui_origin)
+    receipt = finalize(output, args.fonts, tools, commit, args.craft_libs_origin, args.egui_origin,
+                       profile=args.profile)
     print(json.dumps({'component': 'deckcraft', 'bytes': receipt['totalBytes'], 'files': len(receipt['files'])}))
 
 
