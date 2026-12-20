@@ -127,6 +127,44 @@ credits remain, as do plain-text upstream attribution and original mark terms.
 
 ## Portable browser build
 
+### Speaker notes in the browser release
+
+In the hosted build, typing in a long note and moving the caret with the
+keyboard should bring the current line into view. Scrolling to an earlier
+line should keep it in view until the next edit or keyboard move.
+
+The shared editor comes from the locked craft-text source. Prepare one
+reviewed file for the isolated release build. Use a new scratch directory
+outside the checkout and Cargo home.
+
+```sh
+python3 -IB webos/prepare_notes.py --craft-libs-origin "$CRAFT_LIBS_ORIGIN" \
+  --output "$SCRATCH/notes"
+```
+
+In the build container, mount `$SCRATCH/notes/notes.rs` read-only over
+`$CARGO_HOME/git/checkouts/craft-libs-d830b991a08c6c3d/c7f3ca3/crates/text/src/ui/notes.rs`
+after mounting the prepared Cargo home. Keep the original checkout intact.
+The hosted build uses a pinned Linux toolchain and its checkout layout.
+Start with an empty `$DECKCRAFT_TARGET/wasm32-unknown-unknown/release`
+directory or a fresh target. This prevents reusing a compiled copy of
+the original editor under the same dependency revision.
+
+The driver checks the original blob, the [notes change](notes-caret.patch),
+the mounted source and the compiler dependency record. See
+`tools.buildConfiguration.speakerNotes` in the build receipt. For the
+development baseline, omit the mount and the release flag.
+
+For the native test, apply [the keyboard fixture](tests/notes-caret-ui.patch)
+only in a disposable test checkout. Run the following command in the prepared
+test environment with fresh build outputs for the original and patched editor.
+
+```sh
+cargo test --locked --offline -p deckcraft-ui-egui --lib hosted_notes_follow_keyboard_caret_and_allow_manual_scroll
+```
+
+### Build the presentation editor
+
 Use a clean reviewed app checkout after its native gates. Supply the clean
 font checkout pinned in `webos/craft-fonts.rev`, three self-contained bare Git
 providers, a prepared offline Cargo home, a separate compiler target and a new
@@ -145,10 +183,13 @@ or pass `--profile development` for the default browser build. It uses the
 symbolic stack traces.
 
 `--profile release` passes `--release` to the browser build and reads
-`wasm32-unknown-unknown/release/deckcraft-web.wasm`. It uses the checked-in
-release settings, disables incremental compilation, drops inherited Cargo
-profile overrides and rejects Cargo configuration with profile tables or
-includes. Only this profile passes `--remove-name-section` to wasm-bindgen.
+`wasm32-unknown-unknown/release/deckcraft-web.wasm`. The browser renderer
+uses Cargo opt-level `z`, fat link-time optimization, one codegen unit
+and panic abort. The receipt lists the four settings under
+`tools.buildConfiguration.wasmProfile`. Release disables incremental
+compilation, drops inherited Cargo profile overrides and rejects Cargo
+configuration with profile tables or includes. Only this profile passes
+`--remove-name-section` to wasm-bindgen.
 This reduces download size but may leave function indices in stack traces.
 The native registry generator keeps its development profile in both cases.
 

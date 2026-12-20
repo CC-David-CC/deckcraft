@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,18 @@ FONT_PIN = (ROOT / 'webos/craft-fonts.rev').read_text().strip()
 TOOLCHAIN = 'nightly-2026-11-16'
 BINDGEN = '0.2.129'
 PROFILE_DIRS = {'development': 'debug', 'release': 'release'}
+WASM_RELEASE = {
+    'CARGO_PROFILE_RELEASE_OPT_LEVEL': 'z',
+    'CARGO_PROFILE_RELEASE_LTO': 'fat',
+    'CARGO_PROFILE_RELEASE_CODEGEN_UNITS': '1',
+    'CARGO_PROFILE_RELEASE_PANIC': 'abort',
+}
+
+
+def verify_notes(cargo_home, directory=None):
+    # Keep the build runnable with Python's -I (no untrusted project imports).
+    helper = runpy.run_path(str(ROOT / 'webos/prepare_notes.py'))
+    return helper['verify'](cargo_home, directory)
 
 
 def check_release_config(cargo_home):
@@ -174,7 +187,15 @@ def main():
                CARGO_PROFILE_DEV_DEBUG='0', CARGO_NET_OFFLINE='true', CRAFT_FONTS_DIR=str(args.fonts), CRAFT_FONTS_REQUIRED='1')
     release = args.profile == 'release'
     if release:
-        check_release_config(Path(env.get('CARGO_HOME') or Path.home() / '.cargo'))
+        cargo_home = Path(env.get('CARGO_HOME') or Path.home() / '.cargo')
+        if not cargo_home.is_absolute():
+            raise ValueError('Use an absolute Cargo home for the browser release')
+        check_release_config(cargo_home)
+        # Cargo normally treats a Git revision as immutable. Cached objects
+        # at the same commit could silently omit the reviewed source delta.
+        renderer = target / 'wasm32-unknown-unknown' / 'release'
+        if renderer.resolve() != renderer or renderer.exists() and any(renderer.iterdir()):
+            raise ValueError('Use a fresh WASM release directory for the notes build')
         env['CARGO_INCREMENTAL'] = '0'
     for key in list(env):
         if release and key.startswith('CARGO_PROFILE_') and key != 'CARGO_PROFILE_DEV_DEBUG':
@@ -190,6 +211,7 @@ def main():
     tools['buildConfiguration'] = {
         'remapSourcePaths': True, 'jobs': args.jobs, 'incremental': env.get('CARGO_INCREMENTAL'),
         'removeNameSection': release,
+        'wasmProfile': WASM_RELEASE if release else {},
         'profileOverrides': {key: value for key, value in env.items() if key.startswith('CARGO_PROFILE_')},
         'sourceCargoConfigSHA256': hashlib.sha256((ROOT / '.cargo/config.toml').read_bytes()).hexdigest(),
     }
@@ -206,9 +228,14 @@ def main():
     os.umask(0o077)
     build = ['cargo', 'build']
     if release:
+        notes = verify_notes(cargo_home)
         build.append('--release')
     subprocess.run(build + ['--locked', '--offline', '-p', 'deckcraft-web', '--target', 'wasm32-unknown-unknown'],
-                   cwd=ROOT, env=env, check=True)
+                   cwd=ROOT, env=env | tools['buildConfiguration']['wasmProfile'], check=True)
+    if release:
+        if verify_notes(cargo_home, renderer) != notes:
+            raise ValueError('Speaker notes source changed during compilation')
+        tools['buildConfiguration']['speakerNotes'] = notes
     registry = subprocess.check_output(['cargo','run','--locked','--offline','--quiet',
         '-p','deckcraft-mcp','--example','webos_registry'],cwd=ROOT,env=env)
     entries = json.loads(registry)

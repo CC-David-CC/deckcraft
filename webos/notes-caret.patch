@@ -1,0 +1,79 @@
+diff --git a/crates/text/src/ui/notes.rs b/crates/text/src/ui/notes.rs
+index e68857b30ee41b91e8e33fcfc10f436c49707719..728b128890782d0bb2b6aadb30c450bec3056432 100644
+--- a/crates/text/src/ui/notes.rs
++++ b/crates/text/src/ui/notes.rs
+@@ -157,6 +157,8 @@ struct Cursor {
+     anchor: usize,
+     /// The pass time of the last edit or move: the blink restarts from it.
+     blink_start: f64,
++    // A new wrapped row may be beyond the scroll owner's measured extent until the next layout.
++    reveal_after_layout: bool,
+ }
+
+ impl Cursor {
+@@ -267,7 +269,7 @@ impl NotesEditor<'_> {
+     }
+
+     /// A keyboard anchor uses the owned character offset, avoiding a hit test at a soft wrap or a dependency on paint.
+-    fn position_of_char(&self, cx: &Cx<'_, Self>, char: usize) -> Pos2 {
++    fn caret_rect(&self, cx: &Cx<'_, Self>, char: usize) -> Rect {
+         let style = &cx.style;
+         let area = cx.content_rect;
+         let size = style.body_size * self.zoom;
+@@ -279,12 +281,12 @@ impl NotesEditor<'_> {
+             let length: usize = paragraph.runs.iter().map(|run| run.text.chars().count()).sum();
+             if (at..=at + length).contains(&char) {
+                 let cursor = laid.text.galley.pos_from_cursor(egui::text::CCursor::new(char - at));
+-                return Pos2::new(area.left() + laid.margin, y) + cursor.left_bottom().to_vec2();
++                return cursor.translate(Vec2::new(area.left() + laid.margin, y));
+             }
+             y += laid.text.size().y.max(size);
+             at += length + 1;
+         }
+-        area.min + Vec2::new(0.0, size)
++        Rect::from_min_size(area.min, Vec2::new(0.0, size))
+     }
+
+     /// Applies one input to the notes' plain text and the cursor; returns whether the text changed.
+@@ -473,7 +475,15 @@ impl Component for NotesEditor<'_> {
+             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some((self.char_at(cx, pos), None)),
+             _ => None,
+         };
++        let follow = self.form == NotesEditorForm::Pane && !cx.resolved.read_only && cx.is_focused();
+         if inputs.is_empty() && pointed.is_none() && context.is_none() && !context_key {
++            let cursor = cx.recall::<Cursor>();
++            if cursor.reveal_after_layout {
++                cx.memory::<Cursor>().reveal_after_layout = false;
++                if follow {
++                    cx.reveal(self.caret_rect(cx, cursor.caret));
++                }
++            }
+             return;
+         }
+         let clip = if inputs.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))) {
+@@ -492,7 +502,9 @@ impl Component for NotesEditor<'_> {
+         }
+         let mut copied = None;
+         let mut text_changed = false;
++        let mut navigate = false;
+         for input in inputs {
++            navigate |= matches!(input, EditorInput::Move(..) | EditorInput::Select { .. } | EditorInput::Edit(EditCommand::SelectAll));
+             if matches!(input, EditorInput::Edit(EditCommand::Copy | EditCommand::Cut)) {
+                 let range = cursor.caret.min(cursor.anchor)..cursor.caret.max(cursor.anchor);
+                 copied = Some(plain.chars().skip(range.start).take(range.len()).collect::<String>()).filter(|text| !text.is_empty());
+@@ -511,7 +523,14 @@ impl Component for NotesEditor<'_> {
+             self.context = Some(self.context_at(at, char));
+         } else if context_key {
+             let char = cursor.caret.min(plain.chars().count());
+-            self.context = Some(self.context_at(self.position_of_char(cx, char), char));
++            self.context = Some(self.context_at(self.caret_rect(cx, char).left_bottom(), char));
++        }
++        // Request the smallest reveal only on edits and keyboard moves. Scrolling alone leaves the view alone.
++        cursor.reveal_after_layout = false;
++        if follow && (text_changed || navigate) {
++            let caret = self.caret_rect(cx, cursor.caret);
++            cursor.reveal_after_layout = text_changed && caret.bottom() > cx.content_rect.bottom();
++            cx.reveal(caret);
+         }
+         cursor.blink_start = now;
+         *cx.memory::<Cursor>() = cursor;

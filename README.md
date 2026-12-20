@@ -144,6 +144,28 @@ crashed survives the next start. The file stops growing at 16 MiB. `--version` w
 The logger is `apps/deckcraft/src/logging.rs`; the realtime audio callback does not log. The web
 app logs to the browser console instead.
 
+## DeckCraft in WebOS
+
+In a presentation, select **Notes** and type below the slide. The browser
+release brings the active line into view as you type. Ctrl+Home and Ctrl+End
+move between the beginning and end of the note. Scroll back to read an
+earlier line without changing your place in the text.
+
+To work alongside qcodex, check the linked presentation name and slide in
+the editor. Choose **Separate** history to undo your edits independently.
+If a save stops because someone edited the presentation, check both slides
+and the file in Files before asking to save again.
+
+| Browser check | Result on the review build |
+| --- | --- |
+| Chromium with Intel UHD 620 graphics | The cursor followed a five-line note on an emulated 390 px screen. Saving and reopening preserved the note. |
+| Chromium with SwiftShader software rendering | The same note stayed readable. Manual scrolling, keyboard navigation and reopening passed. |
+| Browser assistant | The test used scripted `mcp__deckcraft` calls and synthetic files. Signed ARM64 qcodex, model selection, billing and live deployment still need verification. |
+
+The two rendering checks used a desktop browser with a touch viewport.
+A physical phone and other GPUs need their own checks. See the
+[WebOS controls, test steps and build recipe](webos/INTEGRATION.md).
+
 ## Agents, CLI and MCP
 
 Every action in DeckCraft is a command with a stable id, so people, scripts and AI agents use the

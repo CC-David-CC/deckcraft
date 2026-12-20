@@ -1,0 +1,78 @@
+diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
+index 95b52fe738f8f5ec78cd3e457233ad915a6f606b..cc56072a6debb1eccb8a09328ec2115217e440b1 100644
+--- a/crates/ui-egui/src/tests.rs
++++ b/crates/ui-egui/src/tests.rs
+@@ -2149,3 +2149,73 @@ fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
+     app.note_recent("/tmp/talk.pptx");
+     assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
+ }
++
++/// Typing and keyboard navigation reveal the notes caret without permanently pinning the scroll.
++#[test]
++fn hosted_notes_follow_keyboard_caret_and_allow_manual_scroll() {
++    use egui::{Key, Modifiers, vec2};
++
++    let builder = egui_kittest::Harness::builder().with_size(vec2(390.0, 737.0));
++    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), builder, |_| {});
++    h.state_mut().host_documents = true;
++    h.state_mut().ui.notes = true;
++    h.run_steps(3);
++    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").click();
++    h.run_steps(2);
++    let ime = |h: &egui_kittest::Harness<'_, SlideApp>| {
++        let output = h.output().platform_output.ime.as_ref().expect("notes keep keyboard focus");
++        (output.rect, output.cursor_rect)
++    };
++    let (initial, first) = ime(&h);
++    // Minimal scrolling can omit the empty field's padding. Check the actual line and pane clip.
++    let visible = |h: &egui_kittest::Harness<'_, SlideApp>, line: &str, start: bool| {
++        let (row, clip) = h
++            .output()
++            .shapes
++            .iter()
++            .find_map(|shape| match &shape.shape {
++                egui::Shape::Text(t) if t.galley.text() == line => Some((egui::Rect::from_min_size(t.pos, t.galley.size()), shape.clip_rect)),
++                _ => None,
++            })
++            .expect("the requested notes line was painted");
++        let caret = ime(h).1;
++        let x = if start { row.left() } else { row.right() };
++        assert!(clip.contains_rect(row) && clip.contains_rect(caret), "clipped notes: {line} {row:?} {caret:?} {clip:?}");
++        assert!((caret.left() - x).abs() < 1.0 && (caret.top() - row.top()).abs() < 1.0, "wrong caret on {line}: {row:?} {caret:?}");
++        clip
++    };
++    let lines = ["Pickup window", "Dock 2", "11 am", "Bring labels.", "Confirm.", "Hand off.", "Pickup 4821."];
++    for (i, line) in lines.iter().enumerate() {
++        if i > 0 {
++            h.key_press(Key::Enter);
++        }
++        h.event(egui::Event::Text((*line).into()));
++        h.run_steps(3);
++    }
++    let field = ime(&h).0;
++    let last = *lines.last().unwrap();
++    let clip = visible(&h, last, false);
++    assert!(field.top() < initial.top(), "typing scrolls the notes pane");
++    assert_eq!(h.state().session.active().unwrap().doc.slides[0].notes_text(), lines.join("\n"));
++
++    h.hover_at(initial.center());
++    h.run_steps(1);
++    h.event(egui::Event::MouseWheel {
++        unit: egui::MouseWheelUnit::Line,
++        delta: vec2(0.0, 6.0),
++        phase: egui::TouchPhase::Move,
++        source: egui::MouseWheelSource::Wheel,
++        modifiers: Modifiers::NONE,
++    });
++    h.run_steps(20);
++    assert!(ime(&h).0.top() > field.top() + 1.0, "manual scroll stays put between keyboard actions");
++    assert!(ime(&h).1.top() > clip.bottom(), "manual scroll moved the last line out of view");
++    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
++    h.run_steps(3);
++    visible(&h, last, false);
++    h.key_press_modifiers(Modifiers::COMMAND, Key::Home);
++    h.run_steps(3);
++    visible(&h, lines[0], true);
++    assert!((ime(&h).1.left() - first.left()).abs() < 1.0, "Home returns to the first character");
++    assert_eq!(h.state().session.active().unwrap().doc.slides[0].notes_text(), lines.join("\n"));
++}

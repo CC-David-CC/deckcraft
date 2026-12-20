@@ -13,11 +13,16 @@ spec.loader.exec_module(build)
 
 
 class BrowserProfiles(unittest.TestCase):
-    def drive(self, profile=None, inherited=None):
+    def drive(self, profile=None, inherited=None, *, stale=False, changed=False):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             site, target, fonts = base / 'site', base / 'target', base / 'fonts'
             fonts.mkdir()
+            release_dir = target / 'wasm32-unknown-unknown' / 'release'
+            if stale:
+                release_dir.mkdir(parents=True)
+                (release_dir / 'old-artifact').write_bytes(b'old')
+            overlay = {'crate': 'craft-text', 'patchedSHA256': '6' * 64}
             argv = ['build.py', '--output', str(site), '--target-dir', str(target), '--fonts', str(fonts)]
             for name in ('craft-libs', 'egui', 'winit'):
                 argv.extend(['--' + name + '-origin', str(base / name)])
@@ -40,6 +45,8 @@ class BrowserProfiles(unittest.TestCase):
                 if command[:2] == ['cargo', 'run']:
                     self.assertEqual(command, ['cargo', 'run', '--locked', '--offline', '--quiet',
                                                '-p', 'deckcraft-mcp', '--example', 'webos_registry'])
+                    if profile == 'release':
+                        self.assertFalse(any(k.startswith('CARGO_PROFILE_RELEASE_') for k in kwargs['env']))
                     return registry
                 if command[0] == 'rustup':
                     return '/rustup/toolchain/bin/' + command[-1]
@@ -57,6 +64,8 @@ class BrowserProfiles(unittest.TestCase):
                   patch.object(build.shutil, 'disk_usage', return_value=Mock(free=12 * 1024**3)),
                   patch.object(build.subprocess, 'check_output', side_effect=read),
                   patch.object(build.subprocess, 'run', side_effect=run) as commands,
+                  patch.object(build, 'verify_notes', side_effect=[
+                      overlay, {} if changed else overlay]) as verify_notes,
                   patch('builtins.print')):
                 build.main()
             cargo, bindgen = commands.call_args_list
@@ -80,7 +89,25 @@ class BrowserProfiles(unittest.TestCase):
             config = receipt['tools']['buildConfiguration']
             self.assertIs(config['removeNameSection'], release)
             self.assertEqual(config['incremental'], actual.get('CARGO_INCREMENTAL'))
+            if release:
+                applied = {k: v for k, v in actual.items() if k.startswith('CARGO_PROFILE_RELEASE_')}
+                self.assertEqual(applied, config.get('wasmProfile', {}))
+            if release:
+                self.assertEqual(config['speakerNotes'], overlay)
+                self.assertEqual([item.args for item in verify_notes.call_args_list],
+                                 [(base / 'cargo',), (base / 'cargo', release_dir)])
+            else:
+                self.assertNotIn('speakerNotes', config)
+                verify_notes.assert_not_called()
             return receipt
+
+    def test_release_needs_a_fresh_renderer_target(self):
+        with self.assertRaisesRegex(ValueError, 'fresh'):
+            self.drive('release', stale=True)
+
+    def test_release_rejects_changed_notes_during_compile(self):
+        with self.assertRaisesRegex(ValueError, 'notes'):
+            self.drive('release', changed=True)
 
     def test_default_preserves_development_commands_and_symbols(self):
         receipt = self.drive()
@@ -94,6 +121,18 @@ class BrowserProfiles(unittest.TestCase):
         config = receipt['tools']['buildConfiguration']
         self.assertEqual(config['profileOverrides'], {'CARGO_PROFILE_DEV_DEBUG': '0'})
         self.assertEqual(config['incremental'], '0')
+
+    def test_browser_release_uses_size_flags_only_for_wasm(self):
+        inherited = {'CARGO_PROFILE_RELEASE_OPT_LEVEL': '0', 'CARGO_PROFILE_RELEASE_PANIC': 'unwind',
+                     'CARGO_PROFILE_RELEASE_CODEGEN_UNITS': '128', 'CARGO_PROFILE_RELEASE_LTO': 'off'}
+        settings = self.drive('release', inherited)['tools']['buildConfiguration']['wasmProfile']
+        self.assertEqual(settings, {
+            'CARGO_PROFILE_RELEASE_OPT_LEVEL': 'z',
+            'CARGO_PROFILE_RELEASE_LTO': 'fat',
+            'CARGO_PROFILE_RELEASE_CODEGEN_UNITS': '1',
+            'CARGO_PROFILE_RELEASE_PANIC': 'abort',
+        })
+        self.assertEqual(self.drive()['tools']['buildConfiguration']['wasmProfile'], {})
 
     def test_release_refuses_profile_overrides_in_cargo_configuration(self):
         with tempfile.TemporaryDirectory() as tmp:
