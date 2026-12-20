@@ -76,13 +76,14 @@ pub fn start() {
                         .build();
                     let wake = cc.egui_ctx.clone();
                     let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
+                    let (controls, writer) = crate::api::install(cc.egui_ctx.clone());
                     let platform = Platform {
                         install,
                         host,
                         settings: Location::Memory,
                         intake: Some(intake),
                         audio_out: None,
-                        control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
+                        control: Some(ControlChannel::new(controls)),
                         frame: Frame::Native,
                         at_exit: None,
                     };
@@ -119,7 +120,7 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
+                    Ok(Box::new(WebShell { app, writer, bridge: app_bridge, drops }))
                 }),
             )
             .await;
@@ -168,6 +169,7 @@ fn query_has(key: &str) -> bool {
 
 /// Opens the embedding page's files before app logic and reports dirtiness afterwards.
 struct WebShell {
+    writer: crate::api::WriterQueue,
     app: SlideApp,
     /// The parent page that keeps the files (`?host=parent`).
     bridge: Option<crate::host::Bridge>,
@@ -183,6 +185,7 @@ impl eframe::App for WebShell {
             bridge.open_files(&mut self.app);
         }
         self.app.logic(ctx);
+        self.writer.poll(&mut self.app, ctx);
         if let Some(bridge) = &self.bridge {
             bridge.report_dirty(&self.app);
         }

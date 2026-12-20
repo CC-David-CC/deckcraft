@@ -28,7 +28,7 @@ export async function packageBrowser(inputArgument, outputArgument) {
     for (const entry of await readdir(folder, {withFileTypes: true})) {
       const relative = prefix + entry.name, file = path.join(folder, entry.name);
       if (entry.isDirectory() && (relative === 'snippets' || relative.startsWith('snippets/'))) {await walk(file, relative + '/'); continue;}
-      if (!entry.isFile() || !(roots.has(relative) || /^snippets\/(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_.-]+\.js$/.test(relative))) throw Error('Unexpected browser artifact: ' + relative);
+      if (!entry.isFile() || !(roots.has(relative) || relative === 'mcp-tools.json' || /^snippets\/(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_.-]+\.js$/.test(relative))) throw Error('Unexpected browser artifact: ' + relative);
       const info = await lstat(file);
       if (!info.isFile()) throw Error('Direct regular browser payload required.');
       if (size + info.size > 256 * 1024 * 1024 || records.length >= 256) throw Error('Browser artifact exceeds packaging bounds.');

@@ -239,7 +239,7 @@ impl SlideApp {
         self.host_document_idle() && self.session.active().is_some_and(|d| d.path.is_some())
     }
 
-    pub(crate) fn host_document_idle(&self) -> bool {
+    pub fn host_document_idle(&self) -> bool {
         self.host_documents
             && self.host_pause.is_none()
             && !self.host_dialog_active

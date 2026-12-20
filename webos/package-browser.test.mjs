@@ -45,3 +45,12 @@ test('changed bootstrap is rejected rather than relaxing CSP or guessing generat
   const {input, output} = await fixture(); await writeFile(path.join(input, 'index.html'), '<html><script>differentBootstrap()</script></html>');
   await assert.rejects(packageBrowser(input, output), /inspect changed HTML/);
 });
+
+test('a supplied native MCP catalog keeps its exact bytes through packaging',async()=>{
+  const {input,output}=await fixture();
+  const name='mcp-tools.json';
+  const catalog=JSON.stringify([{name:'inspect_slide',inputSchema:{type:'object',properties:{}}}]);
+  await writeFile(path.join(input,name),catalog);
+  await packageBrowser(input,output);
+  assert.equal(await readFile(path.join(output,name),'utf8'),catalog);
+});

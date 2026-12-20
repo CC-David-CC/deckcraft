@@ -1,7 +1,31 @@
 # DeckCraft document host
 
-Status: implementation candidate; native CI and actual-browser acceptance are pending.
-The selected source remains the focused fork at
+The MCP candidate starts at `9b74847117b25fb02305ffc474fe6f6352fbc47e`.
+Isolated Linux and Chromium tests cover the shipping example and all 26
+registered names. Live WebOS acceptance is pending. See the
+[cursor study](CURSOR-STUDY.md) before using shared pointer or keyboard input.
+
+## QCodex integration
+
+Use the native registry emitted by `webos/build.py` as `mcp-tools.json`.
+Register the exported `deckcraftServer` with the shared application broker.
+Pass `registerChatEditor` and `manualInput` to the mount, and expose
+`api.deckcraft(link, name, args, signal, request)` through the terminal writer
+under `deckcraft-mcp`. Keep the broker's one-use operation linked to the
+terminal and preserve its cancellation signal. The browser uses one linked
+presentation. A new file or Save As requires a new resource link. Read the
+presentation again after a human edit.
+
+The browser constrains the native arguments to this host. The command tool
+supports notes by slide ID and single-step history. Batch reads inspect slides.
+The app method inspects the visible cursor. Picture insertion takes a small
+inline PNG. Export writes one PNG to a new account path. Only the desktop
+provider exposes arbitrary local app methods. Each tool's generated schema and
+description are the discovery source.
+
+## Earlier document-host baseline
+
+The earlier focused fork was at
 `45463e6ba33aea1cdd664a27c4afd017ba35275a`, retaining its five WebOS arcs. Its
 recorded upstream `main` is `6c52db01727b4d3cfb2e122770ce76de6a6fa71e`;
 47 upstream-only commits and five fork-only commits were inspected locally.

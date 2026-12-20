@@ -144,7 +144,13 @@ def main():
     commit = git(ROOT, 'rev-parse', 'HEAD')
     os.umask(0o077)
     subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'deckcraft-web', '--target', 'wasm32-unknown-unknown'], cwd=ROOT, env=env, check=True)
+    registry = subprocess.check_output(['cargo','run','--locked','--offline','--quiet',
+        '-p','deckcraft-mcp','--example','webos_registry'],cwd=ROOT,env=env)
+    entries = json.loads(registry)
+    if not entries or len({t['name'] for t in entries}) != len(entries):
+        raise ValueError('Invalid DeckCraft registry')
     output.mkdir(mode=0o700)
+    (output/'mcp-tools.json').write_bytes(registry)
     subprocess.run(['wasm-bindgen', '--target', 'web', '--out-name', 'deckcraft', '--out-dir', str(output), str(target / 'wasm32-unknown-unknown/debug/deckcraft-web.wasm')], env=env, check=True)
     # Type declarations are compiler outputs unnecessary for the browser graph.
     for path in output.glob('*.d.ts'):

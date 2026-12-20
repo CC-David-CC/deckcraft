@@ -1,5 +1,5 @@
 {
   "name": "@webos/deckcraft", "version": "0.1.0", "private": true, "type": "module",
-  "exports": {".": "./index.mjs", "./recovery": "./drafts.mjs"},
+  "exports": {".": "./index.mjs", "./recovery": "./drafts.mjs", "./mcp": "./mcp.mjs"},
   "dependencies": {"@webos/runtime": "0.1.0"}
 }

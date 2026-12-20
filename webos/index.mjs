@@ -1,5 +1,6 @@
 /** Trusted same-origin document host; native Rust owns all editable presentation state. */
 import {accountAutosaveRetry,createAccountAutosave} from '@webos/runtime/account-autosave';
+import {editor} from './mcp.mjs';
 import {createFileSession} from './account-files.mjs';
 import {createDialogs, canonicalPath} from './dialogs.mjs';
 
@@ -17,7 +18,7 @@ export const delegatedCommands = Object.freeze({
 });
 
 export function mount({instanceId,sessionId,resource=null,imported=null,template=null,recovery=null,recoveryAsCopy=false,profileId='',files,authority,authorize,
-  openFile,activateFile,newDocument,importDocument,closeView,displayName='',url,signal:parentSignal}) {
+  registerChatEditor,manualInput,openFile,activateFile,newDocument,importDocument,closeView,displayName='',url,signal:parentSignal}) {
   if(authority==null||typeof authorize!=='function')throw Error('Explicit human authority required.');
   const source=new URL(url,location.href);if(source.origin!==location.origin)throw Error('DeckCraft requires trusted same-origin hosting.');
   resource=resource?structuredClone(resource):null;imported=imported?structuredClone(imported):null;template=template?structuredClone(template):null;
@@ -28,6 +29,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   status.setAttribute('role','status');status.style.cssText='flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';statusBar.style.cssText='display:flex;align-items:center;gap:8px;flex:none;margin:0';autoToggle.type='button';autoToggle.textContent='AutoSave: On';autoToggle.setAttribute('aria-pressed','true');autoToggle.title='Save finished edits to the current account file after a debounce. Browser recovery stays on.';statusBar.append(status,autoToggle);retryButton.textContent='Retry';retryButton.hidden=true;element.append(frame,statusBar,retryButton);
   const abort=new AbortController(),fileSession=createFileSession({instanceId,sessionId,files,authorize,signal:abort.signal}),startup=deferred(),opens=new Map(),completions=new Map(),destinations=new Map(),listeners=new Set(),bindingListeners=new Set(),nativeWaiters=new Set();
   let phase='loading',disposed=false,initializing=false,nativeReady=false,configured=false,loaded=false,native=null,currentDocument=null,fingerprint='',lifecycleRevision=0,closeIntent=null,paused=false,lease=null,timer,poll,checkpointTail=Promise.resolve(),needsCopy=false,recoveryState=recovery?'ready':'unavailable',nextOpen=1,saveChoosing=false,commandPending=0,preparedDestination=null,lastProfileText=null,autoPending=false,autosaveBlock=null,autosave=null,lastAutosaveState='idle',pauseToken=null,autosaveEnabled=true,nativeDocument=null,nativeInvalidated=false;
+  let stepHeld=false, writerSave=null, inputGeneration=0;
   const checkFrame=()=>{if(disposed||abort.signal.aborted)throw new DOMException('DeckCraft view closed.','AbortError');
     if(nativeInvalidated||nativeDocument&&frame.contentDocument!==nativeDocument){if(!nativeInvalidated){nativeInvalidated=true;loaded=false;phase='unavailable';frame.inert=true;clearTimeout(timer);clearInterval(poll);retryButton.hidden=true;const error=Error('DeckCraft reloaded unexpectedly. Close and reopen this view to recover its last browser checkpoint.');status.textContent=error.message;status.title=error.message;autosave?.pause(error.message);startup.reject(error);for(const entry of opens.values()){clearTimeout(entry.timer);entry.reject(error);}opens.clear();for(const entry of completions.values())entry.reject(error);for(const reject of [...nativeWaiters])reject(error);changed();}throw Error('The original DeckCraft document instance is unavailable. Close and reopen this view.');}};
   const check=()=>{checkFrame();files.check();};
@@ -47,14 +49,14 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   const dirty=()=>loaded&&!!native?.documents.some(d=>d.dirty);
   const pending=()=>initializing||saveChoosing||autoPending||commandPending>0||dialogs.active||fileSession.inspect().pending.length>0||!!native&&Object.keys(native.pendingSaves).length>0;
   const binding=()=>fileSession.inspect().bindings.find(d=>d.documentId===currentDocument);
-  const bindingSnapshot=()=>Object.freeze({documentId:currentDocument,path:binding()?.path??null,revision:binding()?.sha256??null,loaded});
+  const bindingSnapshot=()=>Object.freeze({documentId:currentDocument,path:binding()?.path??null,revision:binding()?.sha256??null,...(binding()?.acceptedRevision&&{acceptedRevision:binding().acceptedRevision}),loaded});
   const dialogs=createDialogs({element, temporary: files.temporary === true,signal:abort.signal,check,onChange:()=>changed(),onClose:()=>focus()});
   function autosaveIdentity(){const source=binding();return loaded&&source?JSON.stringify([location.origin,profileId,instanceId,sessionId,currentDocument,source.path]):null;}
   function observeAutosave(){if(!autosave||disposed||nativeInvalidated)return;const identity=autosaveIdentity(),uncertain=fileSession.inspect().pending.some(item=>item.state==='unknown');
-    autosave.observe({identity,version:native?.revision||'0',dirty:dirty(),eligible:autosaveEnabled&&!!identity&&!needsCopy&&!paused&&!initializing&&!saveChoosing&&!dialogs.active&&!commandPending&&native?.autosaveEligible===true,
+    autosave.observe({identity,version:native?.revision||'0',dirty:dirty(),eligible:!stepHeld&&autosaveEnabled&&!!identity&&!needsCopy&&!paused&&!initializing&&!saveChoosing&&!dialogs.active&&!commandPending&&native?.autosaveEligible===true,
       blocked:!autosaveEnabled?'AutoSave is off by your choice. Browser recovery stays on.':uncertain?'The account save outcome is unknown. Verify the account file before retrying.':autosaveBlock?.identity===identity?autosaveBlock.reason:null});}
   async function automaticSave({identity,version,signal}){
-    check();if(signal.aborted||paused||!loaded||!autosaveEnabled)return {status:'busy'};await inspectNative();check();
+    check();if(stepHeld||signal.aborted||paused||!loaded||!autosaveEnabled)return {status:'busy'};await inspectNative();check();
     if(identity!==autosaveIdentity())return {status:'paused',reason:'The account resource changed.'};
     if(native.revision!==version||!native.autosaveEligible||needsCopy||dialogs.active||commandPending||saveChoosing)return {status:'busy'};
     try{await checkpoint();}catch(error){notify(Error('Local recovery checkpoint failed: '+error.message+' Account AutoSave remains available.'));}check();await inspectNative();
@@ -91,12 +93,17 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
     if(typeof message.id!=='string'||!/^deckcraft-save-[0-9]{1,20}-[0-9]+$/.test(message.id))return notify(Error('Refused unidentified save.'));
     const done=completion(message.id);if(done.started)return;done.started=true;let durable=false;
     try{check();if(!loaded||message.documentId!==currentDocument||paused)throw Error('The originating document is unavailable.');
-      const original=binding();let destination=destinations.get(message.id)??(preparedDestination?.documentId===message.documentId?preparedDestination.path:null);destinations.delete(message.id);
+      const proof=writerSave;
+      if(proof){
+        if(await proof.ticket!==message.id||message.documentId!==proof.documentId||message.revision!==proof.revision)throw Error('Mismatched save ticket.');
+        proof.verify();
+      }
+      const original=binding();let destination=proof?.destination??destinations.get(message.id)??(preparedDestination?.documentId===message.documentId?preparedDestination.path:null);destinations.delete(message.id);
       if(!destination&&(message.saveAs||!original)){saveChoosing=true;changed();try{destination=await dialogs.path(original?.path||'Documents/'+message.name);}finally{saveChoosing=false;changed();}check();if(!destination)throw new DOMException('Save cancelled.','AbortError');}
       if(needsCopy&&(!destination||destination===original?.path))throw Error('The saved base changed or could not be verified. Use Save As to another path.');
       if(destination&&!/[.](pptx|potx|ppsx|deckcraft)$/i.test(destination))throw Error('Choose a presentation file extension.');
       const sourceExtension=message.name.split('.').at(-1).toLowerCase();if(destination&&destination.split('.').at(-1).toLowerCase()!==sourceExtension)throw Error('Choose the same format as the prepared presentation.');
-      const result=await fileSession.save(message,authority,destination,receipt=>hostCommand('host.acknowledgeSave',{id:receipt.id,path:receipt.path},receipt.documentId));durable=true;check();
+      const result=await fileSession.save(message,authority,destination,receipt=>hostCommand('host.acknowledgeSave',{id:receipt.id,path:receipt.path},receipt.documentId),proof?.verify);durable=true;check();
       await inspectNative();needsCopy=false;autosaveBlock=null;observeAutosave();autosave?.confirmed({identity:autosaveIdentity()});status.textContent=(files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+result.path;changed();done.resolve(result);void checkpoint().catch(notify);
     }catch(error){if(durable)error.outcome='unknown';const outcome=error.outcome==='unknown'?'unknown':error.status===409?'conflict':error.name==='AbortError'?'cancelled':'failed';
       if(!disposed){if(outcome==='unknown'||outcome==='conflict'){autosaveBlock={identity:autosaveIdentity(),reason:error.message};observeAutosave();}notify(Error(error.message+(outcome==='unknown'?' The server outcome is unknown; check the account file before retrying.':'')));try{post('save-failed',{id:message.id,outcome,error:status.textContent});}catch{}}
@@ -196,7 +203,10 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
       }catch(error){own?.release();throw error;}}
   });
   function message(event){if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;const data=event.data;try{check();}catch(error){notify(error);return;}
-    if(data.type==='deckcraft:ready'&&!nativeReady){nativeDocument=frame.contentDocument;nativeReady=true;if(data.openResult!==true){notify(Error('Correlated file adoption unavailable.'));startup.reject(Error('Correlated file adoption unavailable.'));return;}post('host',{version:'1'});void initialize().catch(notify);return;}
+    if(data.type==='deckcraft:ready'&&!nativeReady){nativeDocument=frame.contentDocument;
+      if(registerChatEditor)for(const name of ['keydown','beforeinput','pointerdown','compositionstart','input','drop','paste','cut','compositionend'])
+        frame.contentWindow.addEventListener(name,()=>{inputGeneration++;manualInput?.();},{capture:true,signal:abort.signal});
+      nativeReady=true;if(data.openResult!==true){notify(Error('Correlated file adoption unavailable.'));startup.reject(Error('Correlated file adoption unavailable.'));return;}post('host',{version:'1'});void initialize().catch(notify);return;}
     if(data.type==='deckcraft:opened'||data.type==='deckcraft:failed'&&opens.has(data.id)){const entry=opens.get(data.id);if(!entry)return;opens.delete(data.id);clearTimeout(entry.timer);if(data.type==='deckcraft:opened')entry.resolve({documentId:data.documentId,revision:data.revision,sourceRetained:data.sourceRetained});else entry.reject(Error(String(data.error||'Presentation could not be opened.')));return;}
     if(data.type==='deckcraft:save'){void save(data).catch(notify);return;}
     if(data.type==='deckcraft:document-request'){void(async()=>{await inspectNative();if(!identity(data.revision)||data.documentId!==currentDocument)throw Error('Stale native document request.');await hostAction(data.command,structuredClone(data.params||{}));})().catch(notify);}
@@ -211,6 +221,109 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   function focus(){check();if(!loaded||paused||dialogs.active)return false;frame.contentWindow?.focus();frame.contentDocument?.querySelector('canvas')?.focus();return true;}
   function dispose(){if(disposed)return;disposed=true;phase='disposed';clearTimeout(startupTimer);clearTimeout(timer);clearInterval(poll);parentSignal?.removeEventListener('abort',dispose);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',persist);
     const error=new DOMException('DeckCraft view closed; verify pending account writes before retrying.','AbortError');startup.reject(error);for(const entry of opens.values()){clearTimeout(entry.timer);entry.reject(error);}for(const entry of completions.values())entry.reject(error);autosave?.dispose();abort.abort();recovery?.close();fileSession.dispose();listeners.clear();bindingListeners.clear();frame.src='about:blank';frame.remove();element.remove();}
+  if(typeof registerChatEditor==='function'){
+    const cursor=document.createElement('output');
+    cursor.className='webos-deckcraft-agent';cursor.setAttribute('aria-live','polite');
+    statusBar.append(cursor);
+    let cursorOwner;
+    const read=async()=>{
+      const generation=inputGeneration;
+      check();
+      if(!loaded||paused||pending()||frame.inert)throw Error('Finish the current presentation operation.');
+      const state=await inspectNative();
+      if(!loaded||paused||pending()||generation!==inputGeneration||!identity(currentDocument)||!identity(state.revision)||
+        state.pendingNotes||state.showing||state.hostPaused)throw Error('Presentation unavailable or busy.');
+      return {instanceId,sessionId,documentId:currentDocument,generation,revision:state.revision,
+        resourceId:binding()?.path||'draft:'+currentDocument,binding:JSON.stringify(bindingSnapshot())};
+    };
+    registerChatEditor(editor({authorize,read,generation:()=>inputGeneration,
+      holdStep(){
+        check();
+        if(stepHeld||autoPending)throw Error('Presentation busy.');
+        stepHeld=true;observeAutosave();
+        return {settled:Promise.resolve(),release(){stepHeld=false;if(!disposed)observeAutosave();}};
+      },
+      mark(owner,text){cursorOwner=owner;cursor.textContent=text;},
+      release(owner){
+        if(owner===cursorOwner){cursor.textContent='';cursorOwner=null;}
+        if(!disposed)try{void api().request('webos.deckcraft',{release:owner}).catch(()=>{});}catch{}
+      },
+      async issue(owner,call,before,active){
+        const {documentId,revision,binding:base,generation}=before,win=frame.contentWindow;
+        const verify=()=>{
+          active();check();
+          if(!loaded||paused||win!==frame.contentWindow||currentDocument!==documentId||
+            generation!==inputGeneration||JSON.stringify(bindingSnapshot())!==base)throw Error('The linked presentation changed.');
+        };
+        const stable=async()=>{
+          verify();
+          const now=await read();
+          verify();
+          if(now.revision!==revision)throw Error('Presentation changed during capture.');
+        };
+        const saving=call.name==='save_presentation';
+        let destination,ticket,settle;
+        if(saving){
+          destination=canonicalPath(call.arguments.path?.slice(11)??binding()?.path);
+          if(!/\.pptx$/i.test(destination))throw Error('Choose an exact PPTX path.');
+          call.arguments={path:destination};
+          ticket=new Promise(resolve=>{settle=resolve;});
+        }
+        const instruction=JSON.stringify({...call,owner,documentId,revision});
+        let admitted=false;
+        const gate=value=>{
+          if(value!==instruction||admitted||win.__webosDeckGrant!==gate)return false;
+          verify();
+          if(pending()||native.revision!==revision)return false;
+          admitted=true;
+          if(saving)writerSave={ticket,verify,destination,documentId,revision};
+          return true;
+        };
+        if(writerSave||Object.hasOwn(win,'__webosDeckGrant'))throw Error('Presentation busy.');
+        Object.defineProperty(win,'__webosDeckGrant',{value:gate,configurable:true});
+        try{
+          const answer=await api().request('webos.deckcraft',{instruction});
+          if(!admitted)throw Error('Command unconfirmed.');
+          if(saving){
+            if(answer?.pending!=='save'||typeof answer.id!=='string')throw Error('Save ticket missing.');
+            settle(answer.id);
+            const receipt=await completion(answer.id).promise;
+            const state=await read();
+            if(!receipt.committed||receipt.path!==destination||receipt.sha256!==binding()?.sha256||
+              receipt.acceptedRevision!==binding()?.acceptedRevision||state.documentId!==documentId||generation!==inputGeneration)
+              throw Error('Check the saved presentation in Files.');
+            return {status:'saved',savedPath:destination,state,isError:false,
+              content:[{type:'text',text:JSON.stringify({saved:true,path:'/workspace/'+destination})}]};
+          }
+          if(!answer?.capture)return answer;
+          verify();
+          const shot=call.name==='screenshot',a=call.arguments;
+          const pixels=await api().request(shot?'ui.screenshot':'ui.render',shot?{}:{slide:a.slide,scale:a.scale??1});
+          const data=shot?pixels.base64:pixels.png,{width,height}=pixels;
+          if(typeof data!=='string'||!data.startsWith('iVBORw0KGgo')||data.length>MAX||!Number.isSafeInteger(width)||!Number.isSafeInteger(height))
+            throw Error('Invalid image.');
+          const info=shot?{width,height}:{width,height,slide:a.slide};
+          if(call.name==='export'){
+            const path=canonicalPath(a.path.slice(11)),bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+            const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+            await stable();
+            const receipt=await files.write(path,new Blob([bytes],{type:'image/png'}),null,{signal:abort.signal});
+            const current=await files.version(path,{signal:abort.signal});
+            await stable();
+            if(!receipt.acceptedRevision||receipt.sha256!==hash||current.sha256!==hash||receipt.acceptedRevision!==current.acceptedRevision)
+              throw Error('Unconfirmed export.');
+            return {isError:false,content:[{type:'text',text:JSON.stringify({...info,path:a.path})}]};
+          }
+          await stable();
+          return {isError:false,content:[{type:'image',mimeType:'image/png',data},{type:'text',text:JSON.stringify(info)}]};
+        }finally{
+          settle?.(null);
+          if(saving&&admitted)writerSave=null;
+          if(!disposed&&win.__webosDeckGrant===gate)delete win.__webosDeckGrant;
+        }
+      }
+    }));
+  }
   if(parentSignal?.aborted)dispose();else parentSignal?.addEventListener('abort',dispose,{once:true});if(!disposed)frame.src=source.href;
   return Object.freeze({element,ready:startup.promise,dispose,focus,execute,requestClose,lifecycle,checkpoint,retry:initialize,
     fileBinding:Object.freeze({snapshot:bindingSnapshot,subscribe(listener){bindingListeners.add(listener);return()=>bindingListeners.delete(listener);}}),

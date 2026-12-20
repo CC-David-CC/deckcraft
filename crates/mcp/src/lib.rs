@@ -25,6 +25,7 @@ mod backend;
 mod headless;
 mod server;
 mod tools;
+pub mod webos;
 
 pub use backend::Backend;
 #[cfg(not(target_arch = "wasm32"))]
