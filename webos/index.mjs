@@ -232,7 +232,7 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
       if(!loaded||paused||pending()||frame.inert)throw Error('Finish the current presentation operation.');
       const state=await inspectNative();
       if(!loaded||paused||pending()||generation!==inputGeneration||!identity(currentDocument)||!identity(state.revision)||
-        state.pendingNotes||state.showing||state.hostPaused)throw Error('Presentation unavailable or busy.');
+        state.showing||state.hostPaused)throw Error('Presentation unavailable or busy.');
       return {instanceId,sessionId,documentId:currentDocument,generation,revision:state.revision,
         resourceId:binding()?.path||'draft:'+currentDocument,binding:JSON.stringify(bindingSnapshot())};
     };

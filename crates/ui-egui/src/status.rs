@@ -70,6 +70,10 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     Bar::new(words.status_bar.clone(), BarKind::Status)
         .trailing(|ui, _| {
             let env = Env::of(ui);
+            history_menu(app, ui);
+            if let Some((peer, _)) = app.session.agent_view() {
+                ui.label(format!("{} · {} {}", crate::i18n::t("Agent"), crate::i18n::t("Slide"), peer.selection.slide + 1));
+            }
             controls(app, ui, &env, &words, document);
         })
         .show(ui, |ui, _| {
@@ -179,6 +183,7 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
     let percent = scheme.percent(device);
     let range = scheme.percent(scheme.min(document).min(device))..=scheme.percent(scheme.max_device().max(device));
     let slider = Slider::new(Bind::given(percent), range)
+        .short(ui.ctx().content_rect().width() < 1100.0)
         .scale(SliderScale::Log)
         .label(words.zoom.clone())
         .value_text(env.units().zoom_percent(percent))
@@ -197,4 +202,42 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
         app.set_status(invalid.message(env));
     }
     IconButton::command(Icon::FitSmall.id(), "view.fit").label(words.fit.clone()).show(ui);
+}
+
+fn history_menu(app: &mut SlideApp, ui: &mut Ui) {
+    use crate::i18n::t;
+    let Some(doc) = app.session.active() else { return };
+    let mut shared = doc.shared_history();
+    let mut action = None;
+    // Leave room for the slide counter and the window drag surface.
+    let label = if ui.ctx().content_rect().width() < 1100.0 {
+        t("Undo").to_string()
+    } else {
+        format!("{} · {}", t("Undo"), if shared { t("Shared") } else { t("Separate") })
+    };
+    ui.menu_button(label, |ui| {
+        ui.label(t("Human and agent undo history"));
+        ui.radio_value(&mut shared, false, t("Separate"));
+        ui.radio_value(&mut shared, true, t("Shared"));
+        ui.separator();
+        for (redo, label) in [(false, "Undo"), (true, "Redo")] {
+            let entry = doc.history_step(redo, shared);
+            let text = entry.map_or_else(
+                || t(label).to_string(),
+                |e| format!("{} · {} · {}", t(label), if e.by_agent() { t("Agent") } else { t("Human") }, t(&e.label)),
+            );
+            if ui.add_enabled(entry.is_some(), egui::Button::new(text)).clicked() {
+                action = Some(if redo { "edit.redo" } else { "edit.undo" });
+                ui.close();
+            }
+        }
+    });
+    if shared != doc.shared_history() {
+        let _ = app.session.execute("edit.historyMode", &json!({"shared":shared}));
+    }
+    if let Some(id) = action
+        && let Err(message) = app.run(id, json!({}))
+    {
+        app.status = Some((message, ui.input(|i| i.time) + 5.0));
+    }
 }

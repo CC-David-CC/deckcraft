@@ -1,13 +1,45 @@
 # DeckCraft document host
 
-The MCP candidate starts at `9b74847117b25fb02305ffc474fe6f6352fbc47e`.
-Isolated Linux and Chromium tests cover the shipping example and all 26
-registered names. Live WebOS acceptance is pending. See the
-[cursor study](CURSOR-STUDY.md) before using shared pointer or keyboard input.
+The current candidate adds independent editing to the 26-tool baseline
+at `3c140234`. Both registries now include 27 tools. Desktop and Chromium
+acceptance uses synthetic presentations. Live WebOS acceptance is pending.
+
+## Working on one presentation
+
+The human and the attached agent each have a selection, slide, tool, pointer
+and text caret. An outline and a caret mark the agent on the canvas. The
+status bar identifies the slide when the agent works elsewhere. The MCP
+`inspect_document` selection belongs to the agent. Use `call_app` with
+`ui.inspect` to check the visible editor. Select a range or place an insertion
+point for typing in an occupied box. Use `set_text` for deliberate replacement.
+
+Choose **Undo · Separate** in the status bar (**Undo** in narrow windows)
+to open **Human and agent undo history**.
+**Separate** is the default. Ctrl+Z and Ctrl+Y step through the human's changes.
+The agent uses `run_command` with `edit.undo` or `edit.redo` on its own history.
+**Shared** lets either participant take the next step in the combined history.
+The menu identifies the author. Switching leaves the changes in place. In
+Separate mode, redo follows the participant who performed the undo.
+
+If the person asks the agent to undo a human change, inspect the document,
+check `latestHumanEdit.label` and pass the current `latestHumanEdit.editId`
+as `editId` to `mcp__deckcraft__undo_human_edit`. This one action leaves the
+history setting alone and assigns redo to the human. A revision change,
+a replay or an overlapping change can cause refusal. Read the result and
+inspect again before deciding how to proceed. Never retry a write blindly.
+
+One agent view is active per link. A gesture must finish in a single call.
+The engine stages the operation, checks pending notes, selection and gestures,
+and rebases cancellation state before publishing. Ambiguous changes fail
+without discarding the history step. The menu setting, cursors and undo
+records live in the session and stay out of PPTX files. The
+[earlier study](CURSOR-STUDY.md) describes the previous shared cursor.
 
 ## QCodex integration
 
 Use the native registry emitted by `webos/build.py` as `mcp-tools.json`.
+Discovery follows the native names. Browser-specific descriptions and argument
+restrictions remain in the catalog. Check dispatch support before using a new tool.
 Register the exported `deckcraftServer` with the shared application broker.
 Pass `registerChatEditor` and `manualInput` to the mount, and expose
 `api.deckcraft(link, name, args, signal, request)` through the terminal writer

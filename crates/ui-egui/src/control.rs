@@ -119,6 +119,9 @@ fn check_document_target(app: &SlideApp, params: &Value) -> Result<(), &'static 
 /// Dispatch one decoded control request and return an outcome for its caller to reply with.
 pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let host = WindowHost::of(ctx);
+    if let Err(error) = check_document_target(app, &req.params) {
+        return err(error);
+    }
     let method = req.method.as_str();
     if let Some(result) = crate::dialogs::control(app, ctx, method, &req.params) {
         return wrap(result);
@@ -138,6 +141,33 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
     }
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     match req.method.as_str() {
+        "participant.release" => {
+            if let Some(owner) = s("owner") {
+                app.session.release_agent(owner);
+            }
+            ok(Value::Null)
+        }
+        "participant.edit" => {
+            let (Some(owner), Some(method)) = (s("owner"), s("method")) else { return err("Missing agent or method.") };
+            let Some(st) = app.session.active() else { return err("No open presentation.") };
+            if app.show.is_some()
+                || app.host_dialog_active
+                || app.backstage.is_some()
+                || !app.pending_files.is_empty()
+                || !app.pending_host_saves.is_empty()
+                || !app.dialogs.requests.is_empty()
+            {
+                return err("Finish the pending presentation operation.");
+            }
+            let uid = st.uid.to_string();
+            let args = &p["args"];
+            let notes = app.pending_notes_slide();
+            let answer = app
+                .session
+                .agent_action(owner, notes, deckcraft_engine::input::point(args), |session| deckcraft_engine::input::dispatch(session, method, args));
+            ctx.request_repaint();
+            wrap(answer.map(|v| json!({"documentId":uid,"value":v})))
+        }
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
@@ -145,7 +175,14 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
-        "ui.inspect" => ok(inspect(app, ctx)),
+        "ui.inspect" => {
+            app.session.refresh_agent();
+            let mut state = inspect(app, ctx);
+            state["selection"] = json!(app.session.active().map(|d| &d.selection));
+            state["agent"] = json!(app.session.agent_view().map(|(d, _)| &d.selection));
+            state["sharedHistory"] = json!(app.session.active().is_some_and(|d| d.shared_history()));
+            ok(state)
+        }
         "ui.pointer" => {
             let Some(events) = p.get("events").and_then(Value::as_array) else { return err("missing `events`") };
             let base = p.get("mods").map(mods_from).unwrap_or_default();
@@ -251,7 +288,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             ok(serde_json::to_value(&app.ui).unwrap_or_default())
         }
         "ui.accessTree" => {
-            if p.as_object().is_none_or(|fields| !fields.is_empty()) {
+            if p.as_object().is_none_or(|fields| fields.keys().any(|k| k != "documentId")) {
                 return err("ui.accessTree takes no parameters");
             }
             host.keep_access_trees();
@@ -441,6 +478,9 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(err(error));
     }
     if method == "ui.screenshot" {
+        if let Some(map) = params.as_object_mut() {
+            map.remove("documentId");
+        }
         let params = match ScreenshotParams::from_params(&params) {
             Ok(params) => params,
             Err(error) => return Some(err(error)),

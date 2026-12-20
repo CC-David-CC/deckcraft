@@ -13,7 +13,7 @@ function setup(){
     issue:async(owner,call,before,check)=>{
       check();
       calls.push(call.name);
-      return {content:[],isError:false,shared:call.name==='pointer'};
+      return {content:[],isError:false,cursor:call.name==='pointer'?{slide:1,shapes:[3]}:null};
     }});
   const opened=instance.openWriter(ctrl.signal,()=>true,()=>{});
   const token=()=>{const t={};grants.add(t);return t;};
@@ -21,7 +21,7 @@ function setup(){
   return {call,ctrl,state,calls,labels,token,intercept:fn=>{during=fn;}};
 }
 
-test('a keyboard action retires a shared gesture until a fresh read',async()=>{
+test('a keyboard action retires an agent gesture until a fresh read',async()=>{
   const f=setup(),click={events:[{kind:'down',x:13,y:4},{kind:'up',x:13,y:4}]};
   await f.call('inspect_document');
   f.state.generation++;
@@ -29,7 +29,8 @@ test('a keyboard action retires a shared gesture until a fresh read',async()=>{
   assert.deepEqual(f.calls,['inspect_document']);
   await f.call('call_app',{method:'ui.inspect'});
   await f.call('pointer',click);
-  assert.ok(f.labels.some(label=>label.includes('shared cursor')));
+  assert.ok(f.labels.includes('Agent using its own cursor'));
+  assert.ok(f.labels.includes('Agent on slide 2 · shapes 3'));
   f.ctrl.abort();
   assert.equal(f.labels.at(-1),'released');
   await assert.rejects(f.call('pointer',click));

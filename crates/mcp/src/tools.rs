@@ -153,6 +153,13 @@ pub fn tool_definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "undo_human_edit",
+            "Undo Human Edit",
+            "Undo only the most recent human edit identified by inspect_document. Leaves the history mode unchanged. Use only when asked to undo a human edit. If stale or conflicting, inspect again without automatically retrying.",
+            obj(json!({"editId":{"type":"string","description":"Exact latestHumanEdit.editId returned by inspect_document."}}), &["editId"]),
+            false,
+        ),
+        tool(
             "inspect_document",
             "Inspect presentation",
             "Slides (index, id, title, layout, shape count, transition, animations, notes), sections, theme, layouts, media and the selection.",
@@ -250,8 +257,14 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "select",
             "Select shapes",
-            "Select shapes by id (formatting commands then act on them).",
-            obj(json!({"ids": {"type": "array", "items": {"type": "integer"}}}), &["ids"]),
+            "Select shapes by ID. Optionally place a text caret or range on one shape using zero-based [paragraph, character] pairs. For table text also set cell [row, column].",
+            {
+                let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}});
+                obj(
+                    json!({"ids":{"type":"array","items":{"type":"integer"}},"range":{"type":"object","additionalProperties":false,"properties":{"anchor":pair,"caret":pair,"cell":pair},"required":["anchor","caret"]}}),
+                    &["ids"],
+                )
+            },
             false,
         ),
         tool(
@@ -281,7 +294,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "type_text",
             "Type text",
-            "Type text into the text being edited (or into the selected shape).",
+            "Type at your own text caret or range. In a linked editor use select with a range to edit existing text, or set_text for whole-shape replacement.",
             obj(json!({"text": string("Text")}), &["text"]),
             false,
         ),
@@ -403,6 +416,10 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         "open_presentation" => wrap(exec(b, "file.open", a)),
         "save_presentation" => wrap(exec(b, "file.save", a)),
         "export" => wrap(exec(b, "file.export", a)),
+        "undo_human_edit" => match a.get("editId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 100) {
+            Some(id) => wrap(exec(b, "edit.undoHuman", json!({"editId":id}))),
+            None => ToolResult::error("Inspect the document for the human edit ID."),
+        },
         "inspect_document" => wrap(b.call("document.inspect", json!({}))),
         "inspect_slide" => wrap(exec(b, "slide.inspect", a)),
         "render_slide" => match b.call("ui.render", a.clone()) {

@@ -45,8 +45,10 @@ fn document(s: &mut Session, _p: &Value) -> Result<Value> {
         "layouts": m.map(|m| m.layouts.iter().map(|l| json!({"id": l.id, "name": l.name})).collect::<Vec<_>>()),
         "selection": serde_json::to_value(&st.selection).unwrap_or_default(),
         "media": d.media.iter().map(|x| json!({"id": x.id, "name": x.name, "type": x.content_type, "bytes": x.data.len()})).collect::<Vec<_>>(),
-        "undo": st.history.undo.last().map(|e| e.label.clone()),
-        "redo": st.history.redo.last().map(|e| e.label.clone()),
+        "latestHumanEdit":st.latest_human_edit(),
+        "historyScope":if st.shared_history() {"everyone"} else {"mine"},
+        "undo": st.history_step(false,false).map(|e| e.label.clone()),
+        "redo": st.history_step(true,false).map(|e| e.label.clone()),
     }))
 }
 

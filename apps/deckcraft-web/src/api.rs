@@ -149,13 +149,15 @@ impl WriterQueue {
         use wasm_bindgen::{JsCast, JsValue};
         if let Some(owner) = params["release"].as_str() {
             self.cursor.release(owner);
+            app.session.release_agent(owner);
             return Ok(Value::Null);
         }
         let encoded = params["instruction"].as_str().filter(|s| s.len() <= 32768).ok_or("Invalid instruction.")?;
         let packet: Value = serde_json::from_str(encoded).map_err(|_| "Invalid instruction.")?;
         let owner = packet["owner"].as_str().filter(|o| !o.is_empty()).ok_or("Missing writer.")?;
         let doc = app.session.active().ok_or("Presentation closed.")?;
-        if !app.host_document_idle()
+        if !app.host_editor_ready()
+            || (matches!(packet["name"].as_str(), Some("save_presentation" | "export")) && !app.host_document_idle())
             || app.show.is_some()
             || packet["documentId"] != doc.uid.to_string()
             || packet["revision"] != doc.revision.to_string()
@@ -176,34 +178,14 @@ impl WriterQueue {
             "save_presentation" => app.run("host.prepareSave", args.clone()),
             "call_app" if args["method"] == "ui.inspect" => {
                 let state = deckcraft_ui_egui::control::inspect(app, ctx);
-                let visible = json!({"tool":state["tool"],"window":state["window"],"slideRect":state["slideRect"],"selection":doc.selection});
+                let visible = json!({"tool":state["tool"],"window":state["window"],"slideRect":state["slideRect"],"selection":doc.selection,"agent":app.session.agent_view().map(|(st,_)|&st.selection),"sharedHistory":doc.shared_history()});
                 Ok(deckcraft_mcp::ToolResult::json(&visible).to_value())
             }
-            "pointer" | "select_tool" | "key" | "type_text" => {
-                use craft::automation::control::{ControlRequest, Reply};
-                let (method, p) = match name {
-                    "pointer" => ("ui.pointer", args.clone()),
-                    "select_tool" => ("ui.tool.select", args.clone()),
-                    "key" => ("engine.key", json!({"key":args["key"]})),
-                    _ => ("engine.text", args.clone()),
-                };
-                let (control, _) = ControlRequest::new(method, p);
-                let Reply::Done(reply) = deckcraft_ui_egui::control::handle(app, ctx, &control) else {
-                    return Err("Input did not complete.".into());
-                };
-                if reply["ok"] != true || reply["result"]["handled"] == false {
-                    return Err("Select a suitable target in the visible slide.".into());
-                }
-                // Each shared gesture starts from idle. Close only the text edit it just opened.
-                if app.session.active().is_some_and(|d| d.selection.text.is_some()) {
-                    app.run("text.exit", json!({}))?;
-                }
-                let mut result = deckcraft_mcp::ToolResult::json(&reply["result"]).to_value();
-                result["shared"] = json!(true);
-                Ok(result)
-            }
             "screenshot" | "render_slide" | "export" => Ok(json!({"capture":true})),
-            _ => self.cursor.apply(&mut app.session, owner, name, args),
+            _ => {
+                let notes = app.pending_notes_slide();
+                self.cursor.apply_pending(&mut app.session, owner, name, args, notes)
+            }
         }
     }
 }

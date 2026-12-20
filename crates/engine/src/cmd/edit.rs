@@ -17,6 +17,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{}", can_redo, redo),
+        cmd!(noundo "edit.undoHuman","Undo Human Edit",[],None,"{editId}",has_doc,undo_human),
+        cmd!(query "edit.historyMode", "Human and agent undo history", ["Edit"], None, "{shared?: bool}",has_doc,history_mode),
         cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?}", has_doc, cut),
         cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides} → {text, html?}", has_doc, copy),
         cmd!(
@@ -46,28 +48,72 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn restore(s: &mut Session, redo: bool) -> Result<Value> {
+fn undo_human(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.doc()?;
+    if st.actor == 0 || st.latest_human_edit().is_none_or(|step| step["editId"] != p["editId"]) {
+        return Err(bad("edit.undoHuman", "No matching human edit. Inspect the current document."));
+    }
+    restore(s, false, true)
+}
+fn restore(s: &mut Session, redo: bool, human_only: bool) -> Result<Value> {
     let vertex_kind = s.tool.vertex_kind.clone();
     let st = s.doc_mut()?;
+    let Some(index) = (if human_only { st.history.undo.iter().rposition(|e| e.author == 0) } else { st.step_index(redo, false) }) else {
+        return Err(bad("edit.undo", "No matching history step."));
+    };
     let (from, to) = if redo { (&mut st.history.redo, &mut st.history.undo) } else { (&mut st.history.undo, &mut st.history.redo) };
-    let Some(e) = from.pop() else { return ok() };
-    to.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone(), vertex_kind });
-    st.doc = e.doc;
-    st.selection = e.selection;
+    let entry = &from[index];
+    let restored = if st.participants
+        && let Some(base) = &entry.expected
+    {
+        crate::participants::project(base, &entry.doc, &st.doc)?
+    } else {
+        entry.doc.clone()
+    };
+    let e = from.remove(index);
+    let own = e.author == st.actor;
+    let current = st.doc.clone();
+    to.push(HistoryEntry {
+        author: e.author,
+        undone_by: if human_only { 0 } else { st.actor },
+        expected: Some(restored.clone()),
+        label: e.label.clone(),
+        doc: current.clone(),
+        selection: if own { st.selection.clone() } else { e.selection.clone() },
+        vertex_kind: if own { vertex_kind } else { e.vertex_kind.clone() },
+    });
+    st.doc = restored;
+    if !st.participants {
+        st.selection = e.selection;
+    } else {
+        crate::participants::repair(&current, st);
+    }
     st.interaction = None;
-    // A later shape can get an undone copy's id: Duplicate starts over with the usual offset.
     st.last_duplicate = None;
+    st.notes_run = None;
+    st.notes_before = None;
     st.revision += 1;
-    // The point type Edit Points remembered with the restored document: handle drags follow it.
-    s.tool.vertex_kind = e.vertex_kind;
-    Ok(json!({"label": e.label}))
+    if !st.participants {
+        s.tool.vertex_kind = e.vertex_kind;
+    }
+    Ok(json!({"label":e.label,"author":if e.author==0 {"human"} else {"agent"}}))
 }
-
+fn history_mode(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.doc_mut()?;
+    if st.actor != 0 {
+        return Err(bad("edit.historyMode", "Only the person can choose the history mode."));
+    }
+    st.shared_undo = match p.get("shared") {
+        None => !st.shared_undo,
+        Some(v) => v.as_bool().ok_or_else(|| bad("edit.historyMode", "Expected a boolean."))?,
+    };
+    Ok(json!({"shared":st.shared_undo}))
+}
 fn undo(s: &mut Session, _p: &Value) -> Result<Value> {
-    restore(s, false)
+    restore(s, false, false)
 }
 fn redo(s: &mut Session, _p: &Value) -> Result<Value> {
-    restore(s, true)
+    restore(s, true, false)
 }
 
 fn slides_scope(s: &Session, p: &Value) -> bool {
@@ -820,8 +866,35 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let add = bool_or(p, "add", false);
     let toggle = bool_or(p, "toggle", false);
     let valid: Vec<ShapeId> = ids.into_iter().filter(|i| s.active().is_some_and(|d| d.shape(*i).is_some())).collect();
+    let range = if let Some(r) = p.get("range") {
+        let [shape] = valid.as_slice() else {
+            return Err(bad("edit.select", "A text range needs one existing shape."));
+        };
+        let parse = |v: &Value| {
+            serde_json::from_value::<(usize, usize)>(v.clone()).map_err(|_| bad("edit.select", "Expected a pair of non-negative integers."))
+        };
+        let sel = crate::TextSel {
+            shape: *shape,
+            cell: r.get("cell").map(parse).transpose()?,
+            anchor: parse(&r["anchor"])?,
+            caret: parse(&r["caret"])?,
+            ..Default::default()
+        };
+        let body = super::text::body_of(s.doc()?, &sel).ok_or_else(|| bad("edit.select", "Text target unavailable."))?;
+        if add
+            || toggle
+            || super::text::flat_offset(body, sel.anchor).is_none()
+            || super::text::flat_offset(body, sel.caret).is_none()
+            || (sel.cell.is_some() && !matches!(s.doc()?.shape(*shape).map(|sh| &sh.kind), Some(deckcraft_model::ShapeKind::Table(_))))
+        {
+            return Err(bad("edit.select", "Invalid text range."));
+        }
+        Some(sel)
+    } else {
+        None
+    };
     s.select(|_, sel| {
-        sel.text = None;
+        sel.text = range;
         sel.cells = None;
         if toggle {
             for i in &valid {

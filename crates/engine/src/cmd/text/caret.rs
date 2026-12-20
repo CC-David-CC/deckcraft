@@ -146,7 +146,18 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
             };
         }
     } else {
-        push_undo(s.doc_mut()?, HistoryEntry { label: "Delete Text".into(), doc: before_doc, selection: before_sel, vertex_kind });
+        push_undo(
+            s.doc_mut()?,
+            HistoryEntry {
+                author: 0,
+                undone_by: 0,
+                expected: None,
+                label: "Delete Text".into(),
+                doc: before_doc,
+                selection: before_sel,
+                vertex_kind,
+            },
+        );
     }
     Ok(json!({"deleted": deleted}))
 }

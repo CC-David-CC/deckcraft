@@ -60,7 +60,15 @@ function validate(name,a){
     case 'list_commands':only('filter');texts('filter');break;
     case 'add_slide':only('title','body','layout');texts('title','body','layout');break;
     case 'set_text':only('id','text');requireValue(id(a.id)&&string(a.text));break;
-    case 'select':only('ids');requireValue(Array.isArray(a.ids)&&a.ids.length<=128&&a.ids.every(id));break;
+    case 'undo_human_edit':only('editId');requireValue(typeof a.editId==='string'&&/^[0-9]{1,20}-[0-9]{1,20}-[0-9]{1,10}$/.test(a.editId));break;
+    case 'select':{
+      only('ids','range');requireValue(Array.isArray(a.ids)&&a.ids.length<=128&&a.ids.every(id));
+      if(a.range!==undefined){
+        const pair=v=>Array.isArray(v)&&v.length===2&&v.every(n=>Number.isSafeInteger(n)&&n>=0);
+        requireValue(a.ids.length===1&&noExtra(a.range,['anchor','caret','cell'])&&pair(a.range.anchor)&&pair(a.range.caret)&&(a.range.cell===undefined||pair(a.range.cell)));
+      }
+      break;
+    }
     case 'save_presentation':only('path');requireValue(a.path===undefined||pathOk(a.path,'.pptx'));break;
     case 'export':only('path','slide','format');requireValue(pathOk(a.path,'.png')&&index(a.slide)&&(!a.format||a.format==='png'));break;
     case 'render_slide':only('slide','scale');requireValue(index(a.slide)&&(a.scale===undefined||Number.isFinite(a.scale)&&a.scale>=0.1&&a.scale<=2));break;
@@ -77,6 +85,9 @@ function validate(name,a){
     case 'key':only('key','mods');requireValue(noExtra(a.mods??{},[])&&['Escape','Tab','Left','Right','Up','Down','Home','End'].includes(a.key));break;
     case 'pointer':{
       only('events','mods');const e=a.events;
+      if(Array.isArray(e)&&e.length===1&&noExtra(e[0],['kind','x','y'])&&['doubleclick','move'].includes(e[0].kind)){
+        requireValue(noExtra(a.mods??{},[])&&[e[0].x,e[0].y].every(v=>Number.isFinite(v)&&v>=0&&v<=10000));break;
+      }
       requireValue(noExtra(a.mods??{},[])&&Array.isArray(e)&&e.length>=2&&e.length<=64&&e.every((v,i)=>
         noExtra(v,['kind','x','y'])&&v.kind===(i===0?'down':i===e.length-1?'up':'drag')&&
         [v.x,v.y].every(n=>Number.isFinite(n)&&n>=0&&n<=10000)));break;
@@ -116,7 +127,7 @@ export function editor({authorize,read,issue,mark,release,generation,holdStep}){
           requireValue(previous.documentId===documentId&&previous.resourceId===resourceId&&generation()===before.generation);
           if(!readTools.has(name)&&(previous.revision!==before.revision||previous.binding!==before.binding||
             inputTools.has(name)&&previous.generation!==before.generation))return {applied:false,status:'document-changed'};
-          if(inputTools.has(name))mark(owner,'Agent using the shared cursor');
+          if(inputTools.has(name))mark(owner,'Agent using its own cursor');
           const outcome=await issue(owner,call,before,active);
           if(outcome.status==='saved'){previous=outcome.state;return outcome;}
           const after=await read();
@@ -126,7 +137,6 @@ export function editor({authorize,read,issue,mark,release,generation,holdStep}){
           if(!outcome.isError){
             previous=after;
             if(outcome.cursor)mark(owner,'Agent on slide '+(outcome.cursor.slide+1)+(outcome.cursor.shapes.length?' · shapes '+outcome.cursor.shapes.join(', '):''));
-            if(outcome.shared)mark(owner,'Agent used the shared cursor');
           }
           return outcome;
         }finally{hold.release();busy=false;}

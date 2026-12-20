@@ -126,3 +126,49 @@ pub(super) fn paint_handle(draw: &Draw<'_>, style: &StyleCx<'_>, shape: HandleSh
     // PLAN: assumed Draw::handle(&self, look: &HandleLook, shape: HandleShape, center: egui::Pos2, state: &StateSet) (canvas-w4)
     draw.handle(&look, shape, at, &state);
 }
+
+/// Paint only on the editor canvas. This layer has no input region and never
+/// enters the presentation renderer, print, thumbnails or saved content.
+pub(super) fn agent(app: &mut SlideApp, ui: &egui::Ui, space: &CanvasSpace) {
+    app.session.refresh_agent();
+    let Some((st, pointer)) = app.session.agent_view() else {
+        return;
+    };
+    if app.session.active().is_none_or(|d| d.selection.slide != st.selection.slide || d.selection.target != st.selection.target) {
+        return;
+    }
+    let paint = ui.painter();
+    let color = ui.visuals().hyperlink_color;
+    let line = egui::Stroke::new(2., color);
+    let pos = |p: Point| {
+        let v = space.view.to_screen(p);
+        egui::pos2(v.x, v.y)
+    };
+    let mut label = None;
+    for sh in st.selected_shapes() {
+        let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
+        let corners = BoxState::from_rect(Rect::new(0., 0., x.w, x.h)).quad.map(|p| pos(x.affine() * p));
+        label = Some(corners[0]);
+        for i in 0..4 {
+            paint.line_segment([corners[i], corners[(i + 1) % 4]], line);
+            paint.circle_stroke(corners[i], 3., line);
+        }
+    }
+    if let Some(t) = &st.selection.text
+        && let Some((a, b)) = deckcraft_engine::cmd::text::caret_line(st, t)
+    {
+        paint.line_segment([pos(a), pos(b)], line);
+        label = Some(pos(a));
+    }
+    if let Some((x, y)) = pointer {
+        let p = pos(Point::new(x, y));
+        paint.circle_stroke(p, 6., line);
+        label = label.or(Some(p));
+    }
+    if let Some(p) = label {
+        let galley = paint.layout_no_wrap(crate::i18n::t("Agent").to_owned(), egui::TextStyle::Small.resolve(ui.style()), ui.visuals().text_color());
+        let origin = p - egui::vec2(0., galley.size().y + 4.);
+        paint.rect_filled(egui::Rect::from_min_size(origin, galley.size()).expand(2.), 2., ui.visuals().panel_fill);
+        paint.galley(origin, galley, ui.visuals().text_color());
+    }
+}

@@ -1,4 +1,4 @@
-//! Emit the reviewed linked-editor subset of the native catalog.
+//! Emit the native catalog with the linked editor’s argument constraints.
 fn main() {
     println!("{}", deckcraft_mcp::webos::catalog());
 }

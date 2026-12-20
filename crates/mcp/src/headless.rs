@@ -1,6 +1,6 @@
 //! An in-process engine session that answers the engine-level control-channel methods itself.
 
-use deckcraft_engine::{Mods, PointerEvent, PointerKind, Session, ToolKind};
+use deckcraft_engine::{PointerEvent, Session};
 use std::sync::Arc;
 
 use deckcraft_engine::file_access::{self, AutomationRoots};
@@ -55,39 +55,7 @@ fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
 }
 
-pub fn pointer_kind(k: &str) -> Option<PointerKind> {
-    Some(match k {
-        "down" => PointerKind::Down,
-        "drag" => PointerKind::Drag,
-        "up" => PointerKind::Up,
-        "move" => PointerKind::Move,
-        "doubleclick" | "dblclick" => PointerKind::DoubleClick,
-        "tripleclick" => PointerKind::TripleClick,
-        "contextclick" | "rightclick" => PointerKind::ContextClick,
-        _ => return None,
-    })
-}
-
-pub fn mods_from(p: &Value) -> Mods {
-    let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
-    Mods { shift: b("shift"), alt: b("alt"), cmd: b("cmd") || b("ctrl") }
-}
-
-/// A tool name (`select`, `textBox`, `shape`, `pen`, `highlighter`, `eraser`) to a [`ToolKind`].
-pub fn tool_kind(name: &str, preset: Option<&str>) -> Option<ToolKind> {
-    Some(match name {
-        "select" | "selection" | "arrow" => ToolKind::Select,
-        "textBox" | "text" | "textbox" => ToolKind::TextBox,
-        "shape" => ToolKind::Shape { preset: preset.unwrap_or("rect").to_string() },
-        "pen" => ToolKind::Ink { mode: "pen".into(), color: deckcraft_engine::model::Rgba::BLACK, width: 2.0 },
-        "highlighter" => ToolKind::Ink { mode: "highlighter".into(), color: deckcraft_engine::model::Rgba::rgb(255, 230, 0), width: 10.0 },
-        "eraser" => ToolKind::Ink { mode: "eraser".into(), color: deckcraft_engine::model::Rgba::BLACK, width: 2.0 },
-        other if deckcraft_engine::geom::preset::info(other).is_some() => ToolKind::Shape { preset: other.to_string() },
-        other if deckcraft_engine::tools::is_freeform_tool(other) => ToolKind::Shape { preset: other.to_string() },
-        _ => return None,
-    })
-}
-
+use deckcraft_engine::input::{mods_from, pointer_kind, tool_kind};
 impl Headless {
     pub fn new() -> Self {
         Self { session: Session::new(), roots: None }

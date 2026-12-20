@@ -191,7 +191,18 @@ pub(crate) fn replace_text_range(
                     _ => "text.insert",
                 };
                 let label = super::find_command(command).ok_or_else(|| bad("text.replaceRange", "the edit command is not registered"))?.label;
-                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind });
+                push_undo(
+                    st,
+                    HistoryEntry {
+                        author: 0,
+                        undone_by: 0,
+                        expected: None,
+                        label: label.into(),
+                        doc: before,
+                        selection: before_selection,
+                        vertex_kind,
+                    },
+                );
             }
         }
     }
@@ -219,7 +230,7 @@ pub(crate) fn replace_text_range(
 }
 
 /// Character offsets count each paragraph separator once, including empty paragraphs.
-fn flat_pos(body: &TextBody, mut offset: usize) -> Option<Pos> {
+pub(crate) fn flat_pos(body: &TextBody, mut offset: usize) -> Option<Pos> {
     if body.paragraphs.is_empty() {
         return (offset == 0).then_some((0, 0));
     }
@@ -233,7 +244,7 @@ fn flat_pos(body: &TextBody, mut offset: usize) -> Option<Pos> {
     None
 }
 
-fn flat_offset(body: &TextBody, pos: Pos) -> Option<usize> {
+pub(crate) fn flat_offset(body: &TextBody, pos: Pos) -> Option<usize> {
     if body.paragraphs.is_empty() {
         return (pos == (0, 0)).then_some(0);
     }

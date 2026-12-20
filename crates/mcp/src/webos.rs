@@ -1,37 +1,39 @@
-//! The linked editor swaps in a separate selection only during a synchronous
-//! native tool call. All presentation edits use the existing shared history.
+//! Registry-backed tools use the same independent engine participant on both hosts.
 use crate::{Backend, call_tool, tool_definitions};
-use deckcraft_engine::{Selection, Session, clamp_selection};
+use deckcraft_engine::Session;
 use serde_json::{Value, json};
 
 /// The browser has one linked document, conditional Files and no OS input.
 pub fn catalog() -> Value {
     let mut tools = tool_definitions();
-    tools.retain_mut(|t| {
+    // Discovery comes from the native registry. Only override browser-specific
+    // constraints here. Each dispatch still needs a supported editor operation.
+    for t in &mut tools {
         let name = t["name"].as_str().unwrap_or_default().to_owned();
         let description = match name.as_str() {
             "new_presentation" => "Create and link a new presentation with a title slide.",
             "open_presentation" => "Open and link one exact /workspace PPTX.",
             "save_presentation" => "Save the linked presentation in place, or save a new /workspace PPTX copy. Relink after Save As.",
             "agent_folders" => "Return the WebOS Files workspace.",
-            "inspect_document" => "Read the linked presentation, slide order, shared history and agent selection.",
+            "inspect_document" => "Read the linked presentation, slide order, applicable history and agent selection.",
             "inspect_slide" => "Read shapes and speaker notes by zero-based slide index or at the agent cursor.",
             "go_to_slide" => "Move the agent to a zero-based slide index without moving the keyboard cursor.",
-            "select" => "Select shapes at the agent cursor without moving the keyboard selection.",
+            "select" => "Select shape ids, optionally with a range of [paragraph, character] anchor and caret pairs or cell [row, column].",
             "list_commands" => "List the linked presentation commands for run_command.",
-            "run_command" => "Run slide.notes with slideId and text, edit.undo or edit.redo. Undo and redo include keyboard edits.",
+            "run_command" => {
+                "Run slide.notes with slideId and text, edit.undo or edit.redo. Separate history affects the current participant. Shared history follows edit order."
+            }
             "screenshot" => "Capture the linked DeckCraft view including its visible UI.",
             "render_slide" => "Render one explicit zero-based slide without moving either cursor.",
-            "add_slide" | "set_text" | "add_text_box" | "add_shape" | "insert_chart" | "insert_table" => return true,
-            "pointer" => "Use the shared visible slide pointer in slide points. Send a complete down, optional drag and up gesture together.",
-            "select_tool" => "Choose a shared visible slide tool. Choose select to finish drawing.",
-            "key" => "Send a navigation key to the shared visible slide selection.",
-            "type_text" => "Replace text on the single selected shape on the shared visible slide. Use set_text for the private agent cursor.",
-            "call_app" => "Read the visible slide and shared selection using ui.inspect.",
+            "pointer" => "Use the agent pointer in slide points. Send a complete down, optional drag and up gesture together.",
+            "select_tool" => "Choose the agent drawing tool. Choose select to finish drawing.",
+            "key" => "Send a navigation key to the agent selection.",
+            "type_text" => "Type at the agent caret. Use select with range to position it, or set_text for whole-shape replacement.",
+            "call_app" => "Read both selections using ui.inspect.",
             "insert_picture" => "Insert a small inline PNG on the agent slide. Provide base64 data.",
             "batch" => "Read a batch of slide.inspect commands with explicit slide indexes.",
             "export" => "Export one zero-based slide as a new PNG under /workspace.",
-            _ => return false,
+            _ => continue,
         };
         t["description"] = json!(description);
         let s = &mut t["inputSchema"];
@@ -62,8 +64,7 @@ pub fn catalog() -> Value {
             "open_presentation" | "save_presentation" => s["properties"]["path"]["description"] = json!("Exact /workspace path ending in .pptx"),
             _ => {}
         }
-        true
-    });
+    }
     Value::Array(tools)
 }
 
@@ -72,9 +73,6 @@ const COMMANDS: [&str; 3] = ["slide.notes", "edit.undo", "edit.redo"];
 #[derive(Default)]
 pub struct Writer {
     owner: String,
-    doc: u64,
-    slide: Option<deckcraft_engine::model::SlideId>,
-    selection: Selection,
 }
 
 impl Writer {
@@ -87,10 +85,18 @@ impl Writer {
 
     /// Keep both cursors attached to slide identities across insertions and undo.
     pub fn apply(&mut self, s: &mut Session, owner: &str, name: &str, args: &Value) -> Result<Value, String> {
+        self.apply_pending(s, owner, name, args, None)
+    }
+    pub fn apply_pending(&mut self, s: &mut Session, owner: &str, name: &str, args: &Value, notes: Option<usize>) -> Result<Value, String> {
         if owner.is_empty()
             || !matches!(
                 name,
-                "inspect_document"
+                "undo_human_edit"
+                    | "pointer"
+                    | "key"
+                    | "type_text"
+                    | "select_tool"
+                    | "inspect_document"
                     | "inspect_slide"
                     | "go_to_slide"
                     | "select"
@@ -108,26 +114,13 @@ impl Writer {
         {
             return Err("Unsupported linked tool.".into());
         }
-        let doc = s.active_mut().ok_or("Presentation closed.")?;
-        if self.owner != owner || self.doc != doc.uid {
-            *self = Self { owner: owner.to_owned(), doc: doc.uid, ..Default::default() };
-            self.selection.slide = doc.selection.slide;
-        } else if let Some(index) = self.slide.and_then(|id| doc.doc.slide_index(id)) {
-            self.selection.slide = index;
+        self.owner = owner.to_owned();
+        let mut result = s.agent_action(owner, notes, deckcraft_engine::input::point(args), |session| {
+            Ok(call_tool(&mut Linked(session, name), name, args).to_value())
+        })?;
+        if let Some((doc, _)) = s.agent_view() {
+            result["cursor"] = serde_json::to_value(&doc.selection).map_err(|e| e.to_string())?;
         }
-        let keyboard_slide = doc.doc.slides.get(doc.selection.slide).map(|slide| slide.id);
-        let keyboard = std::mem::replace(&mut doc.selection, self.selection.clone());
-        clamp_selection(doc);
-        let mut result = call_tool(&mut Linked(s, name), name, args).to_value();
-        let doc = s.active_mut().ok_or("Presentation closed.")?;
-        self.selection = std::mem::replace(&mut doc.selection, keyboard);
-        self.selection.text = None;
-        self.slide = doc.doc.slides.get(self.selection.slide).map(|sl| sl.id);
-        if let Some(index) = keyboard_slide.and_then(|id| doc.doc.slide_index(id)) {
-            doc.selection.slide = index;
-        }
-        clamp_selection(doc);
-        result["cursor"] = json!({"slide":self.selection.slide,"shapes":self.selection.shapes});
         Ok(result)
     }
 }
@@ -135,6 +128,12 @@ struct Linked<'a>(&'a mut Session, &'a str);
 
 impl Backend for Linked<'_> {
     fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
+        if matches!(
+            (self.1, method),
+            ("pointer", "ui.pointer") | ("key", "engine.key") | ("type_text", "engine.text") | ("select_tool", "ui.tool.select")
+        ) {
+            return deckcraft_engine::input::dispatch(self.0, method, &p);
+        }
         if method == "engine.commands" {
             return Ok(Value::Array(
                 self.0
@@ -147,6 +146,7 @@ impl Backend for Linked<'_> {
         }
         let (cmd, args) = if method == "engine.execute" { (p["command"].as_str().unwrap_or_default(), &p["params"]) } else { (method, &p) };
         let allowed = match self.1 {
+            "undo_human_edit" => cmd == "edit.undoHuman",
             "run_command" => COMMANDS.contains(&cmd),
             "inspect_document" => cmd == "document.inspect",
             "inspect_slide" => cmd == "slide.inspect",
@@ -189,12 +189,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_registered_name_has_a_linked_editor_contract() {
+    fn browser_discovery_keeps_native_names_and_targeted_history_schema() {
         let native = tool_definitions();
         let browser = catalog();
         let names: Vec<_> = native.iter().map(|t| &t["name"]).collect();
         let linked: Vec<_> = browser.as_array().into_iter().flatten().map(|t| &t["name"]).collect();
         assert_eq!(linked, names, "review and exercise the new tool on the linked editor");
+        let index = names.iter().position(|name| **name == "undo_human_edit").expect("targeted undo tool");
+        assert_eq!(native[index], browser[index]);
     }
 
     #[test]

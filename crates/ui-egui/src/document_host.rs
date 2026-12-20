@@ -239,7 +239,10 @@ impl SlideApp {
         self.host_document_idle() && self.session.active().is_some_and(|d| d.path.is_some())
     }
 
-    pub fn host_document_idle(&self) -> bool {
+    pub fn pending_notes_slide(&self) -> Option<usize> {
+        (self.notes_buf.2.edited && self.session.active().is_some_and(|d| d.uid == self.notes_buf.0)).then_some(self.notes_buf.1)
+    }
+    pub fn host_editor_ready(&self) -> bool {
         self.host_documents
             && self.host_pause.is_none()
             && !self.host_dialog_active
@@ -247,8 +250,11 @@ impl SlideApp {
             && self.dialogs.closing.is_none()
             && self.backstage.is_none()
             && self.pending_host_saves.is_empty()
-            && !self.notes_buf.2.edited
             && self.pending_files.is_empty()
+    }
+    pub fn host_document_idle(&self) -> bool {
+        self.host_editor_ready()
+            && !self.notes_buf.2.edited
             && self.session.active().is_some_and(|d| d.composition.is_none() && d.interaction.is_none() && d.selection.text.is_none())
     }
 

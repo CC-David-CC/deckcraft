@@ -270,6 +270,9 @@ impl LiveBackend {
 }
 
 impl Backend for LiveBackend {
+    fn participant_channel(&self) -> bool {
+        self.has_ui()
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match self.live.resolve()? {
             Route::Window(_) if method == FOLDERS_METHOD => Ok(self.window_folders()),

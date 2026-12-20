@@ -17,10 +17,12 @@ pub mod gif_export;
 pub mod guard;
 pub mod icons;
 pub mod inkshape;
+pub mod input;
 pub mod io;
 pub mod keys;
 pub mod links;
 pub mod media_refs;
+mod participants;
 pub mod recovery;
 pub mod sample;
 pub mod sounds;
@@ -165,6 +167,10 @@ pub struct Selection {
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
+    /// The source of this undo/redo change.
+    expected: Option<Arc<Presentation>>,
+    author: u64,
+    undone_by: u64,
     pub label: String,
     pub doc: Arc<Presentation>,
     pub selection: Selection,
@@ -215,6 +221,9 @@ pub struct Composition {
 
 #[derive(Clone, Debug)]
 pub struct DocState {
+    participants: bool,
+    actor: u64,
+    shared_undo: bool,
     pub doc: Arc<Presentation>,
     pub selection: Selection,
     pub history: History,
@@ -258,6 +267,9 @@ impl DocState {
     pub fn new(doc: Presentation, path: Option<String>, title: String) -> Self {
         let doc = Arc::new(doc);
         DocState {
+            participants: false,
+            actor: 0,
+            shared_undo: false,
             saved_doc: doc.clone(),
             doc,
             selection: Selection::default(),
@@ -505,6 +517,7 @@ struct TextEditSession {
 }
 
 pub struct Session {
+    peer: Option<Box<participants::Peer>>,
     docs: Vec<DocState>,
     active: Option<usize>,
     pub prefs: Prefs,
@@ -555,6 +568,7 @@ impl Session {
     pub fn new() -> Self {
         guard::install_panic_hook();
         Session {
+            peer: None,
             docs: vec![],
             active: None,
             prefs: Prefs::default(),
@@ -654,6 +668,7 @@ impl Session {
     fn forget_vertex_kind_unless(&mut self, was: Option<u64>) {
         if self.active().map(|d| d.uid) != was {
             self.tool.vertex_kind = None;
+            self.peer = None;
             self.active_generation = self.active_generation.wrapping_add(1);
             self.text_edit_session = None;
             for st in &mut self.docs {
@@ -757,19 +772,39 @@ impl Session {
         {
             let joins_notes = id == "slide.notes"
                 && st.notes_run.is_some()
-                && st.notes_before.as_ref().is_some_and(|first| st.history.undo.last().is_some_and(|e| Arc::ptr_eq(first, &e.doc)));
+                && st
+                    .notes_before
+                    .as_ref()
+                    .is_some_and(|first| st.history.undo.last().is_some_and(|e| e.author == st.actor && Arc::ptr_eq(first, &e.doc)));
             if joins_notes {
-                st.history.redo.clear();
+                if let Some(entry) = st.history.undo.last_mut() {
+                    entry.expected = Some(st.doc.clone());
+                }
+                st.history.redo.retain(|e| e.undone_by != st.actor && e.author != st.actor);
                 if let Some(first) = &st.notes_before {
                     st.history.costs.insert(Arc::as_ptr(first) as usize, undo_cost(first, &st.doc));
                 }
             } else {
                 let notes_before = (id == "slide.notes" && st.notes_run.is_some()).then(|| old.clone());
-                push_undo(st, HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone() });
+                push_undo(
+                    st,
+                    HistoryEntry {
+                        author: 0,
+                        undone_by: 0,
+                        expected: None,
+                        label: spec.label.to_string(),
+                        doc: old,
+                        selection: sel,
+                        vertex_kind: vertex_kind.clone(),
+                    },
+                );
                 st.notes_before = notes_before;
                 // The text as typed, before AutoCorrect changed it: its own step, undone first.
                 if let Some((doc, selection)) = autocorrected.filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
-                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, vertex_kind });
+                    if let Some(entry) = st.history.undo.last_mut() {
+                        entry.expected = Some(doc.clone());
+                    }
+                    push_undo(st, HistoryEntry { author: 0, undone_by: 0, expected: None, label: "AutoCorrect".into(), doc, selection, vertex_kind });
                 }
             }
         }
@@ -837,7 +872,18 @@ impl Session {
         let Some(st) = self.active_mut() else { return };
         let Some(c) = st.composition.take() else { return };
         if !Arc::ptr_eq(&c.before, &st.doc) {
-            push_undo(st, HistoryEntry { label: "Type Text".into(), doc: c.before, selection: c.before_selection, vertex_kind });
+            push_undo(
+                st,
+                HistoryEntry {
+                    author: 0,
+                    undone_by: 0,
+                    expected: None,
+                    label: "Type Text".into(),
+                    doc: c.before,
+                    selection: c.before_selection,
+                    vertex_kind,
+                },
+            );
         }
     }
 
@@ -977,11 +1023,13 @@ pub fn undo_cost(doc: &Presentation, newer: &Presentation) -> usize {
     n
 }
 
-pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {
+pub(crate) fn push_undo(st: &mut DocState, mut e: HistoryEntry) {
+    e.author = st.actor;
+    e.expected = Some(st.doc.clone());
     let h = &mut st.history;
     h.costs.insert(Arc::as_ptr(&e.doc) as usize, undo_cost(&e.doc, &st.doc));
     h.undo.push(e);
-    h.redo.clear();
+    h.redo.retain(|e| e.undone_by != st.actor && e.author != st.actor);
     if h.undo.len() > h.limit.max(1) {
         h.undo.remove(0);
     }

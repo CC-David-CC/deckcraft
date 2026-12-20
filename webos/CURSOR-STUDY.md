@@ -1,4 +1,6 @@
-# DeckCraft cursor behavior and next steps
+# Historical study of the shared DeckCraft cursor
+
+This report describes the 26-tool baseline at `3c140234`. For the implemented independent cursors and participant history, see [the current integration guide](INTEGRATION.md).
 
 ## What the editor does today
 

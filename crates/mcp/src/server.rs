@@ -49,6 +49,7 @@ fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
 
 impl Server {
     pub fn new(backend: Box<dyn Backend>) -> Self {
+        let backend = crate::backend::participant(backend);
         Self { backend, initialized: false }
     }
 
