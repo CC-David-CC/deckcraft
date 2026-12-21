@@ -193,3 +193,17 @@ fn an_agent_session_without_any_folder_may_use_no_files() {
     let e = b.call("engine.execute", json!({"command": "file.open", "params": {"path": outside.to_string_lossy()}})).unwrap_err();
     assert!(e.contains("not granted"), "{e}");
 }
+
+#[test]
+fn idle_window_is_refreshed_before_sending_the_next_edit() {
+    let (port, count) = fake_window(TOKEN);
+    let mut client = super::Window::new(port, TOKEN.to_owned());
+    client.call("ping", json!({})).unwrap();
+    let initial = client.conn.as_ref().unwrap().1.local_addr().unwrap();
+    client.call("ping", json!({})).unwrap();
+    assert_eq!(initial, client.conn.as_ref().unwrap().1.local_addr().unwrap());
+    client.last_request -= super::security::IO_TIMEOUT;
+    client.call("set_text", json!({})).unwrap();
+    assert_ne!(initial, client.conn.as_ref().unwrap().1.local_addr().unwrap());
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+}

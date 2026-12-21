@@ -99,6 +99,73 @@ impl Backend for Remote {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct Participant {
+    inner: Box<dyn Backend>,
+    owner: String,
+    target: Option<String>,
+}
+
+pub(crate) fn participant(inner: Box<dyn Backend>) -> Box<dyn Backend> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let owner = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        Box::new(Participant { inner, owner, target: None })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        inner
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Participant {
+    fn drop(&mut self) {
+        if self.target.is_some() {
+            let _ = self.inner.call("participant.release", serde_json::json!({"owner":self.owner}));
+        }
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl Backend for Participant {
+    fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
+        use serde_json::json;
+        if !self.inner.participant_channel() {
+            return self.inner.call(method, p);
+        }
+        let cmd = p["command"].as_str().unwrap_or_default();
+        if method == "engine.execute" && matches!(cmd, "file.new" | "file.open") {
+            let answer = self.inner.call(method, p)?;
+            self.target = None;
+            return Ok(answer);
+        }
+        if matches!(method, "ui.inspect" | "ui.screenshot" | "ui.accessTree" | "ui.render" | crate::FOLDERS_METHOD)
+            || (method == "engine.execute" && matches!(cmd, "file.save" | "file.export"))
+        {
+            let mut args = p;
+            if let Some(id) = &self.target {
+                args["documentId"] = json!(id);
+            }
+            return self.inner.call(method, args);
+        }
+        let mut args = json!({"owner":self.owner,"method":method,"args":p});
+        if let Some(id) = &self.target {
+            args["documentId"] = json!(id);
+        }
+        let result = self.inner.call("participant.edit", args)?;
+        self.target = Some(result["documentId"].as_str().ok_or("Missing linked document.")?.to_owned());
+        Ok(result["value"].clone())
+    }
+    fn has_ui(&self) -> bool {
+        self.inner.has_ui()
+    }
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod tests {
@@ -191,72 +258,5 @@ mod tests {
         assert_eq!(calls.len(), 1, "only the unsent call is sent after reconnecting");
         assert_eq!(calls[0]["method"], method);
         assert_eq!(calls[0]["params"], params);
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct Participant {
-    inner: Box<dyn Backend>,
-    owner: String,
-    target: Option<String>,
-}
-
-pub(crate) fn participant(inner: Box<dyn Backend>) -> Box<dyn Backend> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let owner = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        Box::new(Participant { inner, owner, target: None })
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        inner
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for Participant {
-    fn drop(&mut self) {
-        if self.target.is_some() {
-            let _ = self.inner.call("participant.release", serde_json::json!({"owner":self.owner}));
-        }
-    }
-}
-#[cfg(not(target_arch = "wasm32"))]
-impl Backend for Participant {
-    fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
-        use serde_json::json;
-        if !self.inner.participant_channel() {
-            return self.inner.call(method, p);
-        }
-        let cmd = p["command"].as_str().unwrap_or_default();
-        if method == "engine.execute" && matches!(cmd, "file.new" | "file.open") {
-            let answer = self.inner.call(method, p)?;
-            self.target = None;
-            return Ok(answer);
-        }
-        if matches!(method, "ui.inspect" | "ui.screenshot" | "ui.accessTree" | "ui.render" | crate::FOLDERS_METHOD)
-            || (method == "engine.execute" && matches!(cmd, "file.save" | "file.export"))
-        {
-            let mut args = p;
-            if let Some(id) = &self.target {
-                args["documentId"] = json!(id);
-            }
-            return self.inner.call(method, args);
-        }
-        let mut args = json!({"owner":self.owner,"method":method,"args":p});
-        if let Some(id) = &self.target {
-            args["documentId"] = json!(id);
-        }
-        let result = self.inner.call("participant.edit", args)?;
-        self.target = Some(result["documentId"].as_str().ok_or("Missing linked document.")?.to_owned());
-        Ok(result["value"].clone())
-    }
-    fn has_ui(&self) -> bool {
-        self.inner.has_ui()
-    }
-    fn describe(&self) -> String {
-        self.inner.describe()
     }
 }

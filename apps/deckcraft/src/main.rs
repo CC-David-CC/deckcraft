@@ -478,8 +478,8 @@ fn main() -> eframe::Result {
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
             }
-            if !nightly {
-                // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
+            // The Launcher manages Nightly. In a shared editor, only check when requested from Help.
+            if !nightly && control.port.is_none() && !craft::automation::agents::mcp_flag() {
                 app.enable_update_checks();
             }
             // Finder can't make an app the default for a file type while it runs from a disk image

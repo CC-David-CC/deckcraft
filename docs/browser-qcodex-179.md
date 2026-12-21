@@ -1,7 +1,29 @@
 # Edit speaker notes with DeckCraft and browser QCodex 0.179
 
-**20 December 2026 · Isolated browser review.** DeckCraft’s 27 functions belong to the 274-function
-review catalog. The signed `e0108600` profile offered 28 app functions and excluded DeckCraft.
+**21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
+
+Viewer `44d8252d` offered 27 functions under `mcp__deckcraft`. The five-editor profile
+offered 236 app functions across eight namespaces. Its terminal tools are counted separately.
+The signed checks used Qwen4 on R730 and disposable files. Costs describe individual runs.
+
+A signed chat created two slides with speaker notes, saved and reopened the deck, then
+changed only the second note. An independent PPTX check and a fresh browser confirmed the
+revised file. QCodex received an inconclusive result for the second save. Opening the same
+file again while connected also failed. Inspect the file before trying another save.
+These two turns used 22 requests including the title and settled at 26,670 CC.
+
+## Linux desktop with QCodex
+
+The native server listed **27 tools**. A visible Linux window saved and reopened both presentations and their speaker notes.
+Install matching `deckcraft` and `deckcraft-cli` binaries and configure the `deckcraft` MCP
+server in your QCodex profile. Use `deckcraft-cli mcp --when-closed launch` as the command
+in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
+See the [native MCP guide](mcp.md) for file access and connection options.
+
+The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
+The controlled window skips the startup update prompt. Manual update checks remain available.
+The desktop tests used the native QCodex app server with scripted calls. They do not establish
+that a model will select every listed tool.
 
 ## Check the notes on two slides
 
@@ -16,7 +38,7 @@ review catalog. The signed `e0108600` profile offered 28 app functions and exclu
 4. Save and reopen both files. Compare slide order, visible text and the speaker note attached to
    each slide. The original should still have its first version of the second note.
 
-In a signed-in review build, open **Apps** in QCodex and select **Edit together** for the copy. Try
+In a signed-in session, open **Apps** in QCodex and select **Edit together** for the copy. Try
 this while viewing the first slide.
 
 > Append “Confirm pickup on Tuesday” to the speaker notes on slide two. Keep all slide text and the
@@ -62,5 +84,4 @@ software at 1360 px and 390 px touch emulation. Notes, caret movement, focus, in
 reopening passed with synthetic files. Independent PPTX inspection checked slide order, text and
 speaker-note relationships. See the [adapter tests](../webos/mcp.test.mjs).
 
-Physical phones, signed ARM64 model behavior, billing, production storage and full presentation
-playback still need separate checks.
+Physical phones and full presentation playback still need separate checks.

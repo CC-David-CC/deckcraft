@@ -63,13 +63,14 @@ pub struct Window {
     addr: SocketAddr,
     token: String,
     conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    last_request: Instant,
     next_id: u64,
 }
 
 impl Window {
     /// A client for the window on `127.0.0.1:port` with `token`; connects on the first call.
     pub fn new(port: u16, token: String) -> Self {
-        Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, conn: None, next_id: 1 }
+        Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, conn: None, last_request: Instant::now(), next_id: 1 }
     }
 
     /// Connects and runs the challenge handshake.
@@ -92,6 +93,7 @@ impl Window {
         let proof = security::handshake_proof(&self.token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| e.to_string())?;
         round_trip(&mut conn, 0, security::AUTH_METHOD, json!({"proof": proof}))?.map_err(|e| format!("DeckCraft refused the agent token: {e}"))?;
         self.conn = Some(conn);
+        self.last_request = Instant::now();
         Ok(())
     }
 }
@@ -151,12 +153,15 @@ fn read_line(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Result<Vec
 
 impl Backend for Window {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        if self.conn.is_none() {
+        // A model may pause longer than the window's idle timeout. Refresh before
+        // sending, leaving a margin for scheduling. Never replay an uncertain edit.
+        if self.conn.is_none() || self.last_request.elapsed() >= security::IO_TIMEOUT / 2 {
             self.connect().map_err(|e| format!("the DeckCraft window is not reachable: {e}; `{method}`: nothing was sent"))?;
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let Some(conn) = self.conn.as_mut() else { return Err("not connected".into()) };
+        self.last_request = Instant::now();
         match round_trip(conn, id, method, params) {
             Ok(answer) => answer,
             // Never sent again: the request may have run. The next call reconnects.
