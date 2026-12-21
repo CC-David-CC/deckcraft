@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {editor,deckcraftServer} from './mcp.mjs';
+import {editor,deckcraftServer,confirmedAutosave} from './mcp.mjs';
 
-function setup(){
-  const state={documentId:'1',resourceId:'draft:1',binding:'a',revision:'2',generation:0};
+function setup(confirmSaved,resourceId='draft:1'){
+  const state={documentId:'1',resourceId,binding:'a',revision:'2',generation:0};
   const ctrl=new AbortController(), grants=new WeakSet(), calls=[], labels=[];
   let held=false,during;
-  const instance=editor({generation:()=>state.generation,read:async()=>({...state}),
+  const instance=editor({confirmSaved,generation:()=>state.generation,read:async()=>({...state}),
     authorize:async candidate=>{during?.();return grants.delete(candidate);},
     holdStep:()=>{assert.equal(held,false);held=true;return {settled:Promise.resolve(),release:()=>{held=false;}};},
     mark:(owner,text)=>labels.push(text),release:()=>labels.push('released'),
@@ -77,4 +77,49 @@ test('refresh adopts only the rotated link for the very same presentation',async
   const signal=new AbortController().signal;
   assert.equal((await dispatch('add_slide',{},'one',signal)).link,'two');
   assert.equal((await dispatch('add_slide',{},'two',signal)).link,null);
+});
+
+test('confirmed AutoSave covers only its document, editor and pair of versions',()=>{
+  const previous={instanceId:'app',sessionId:'session',documentId:'1',resourceId:'a.pptx',generation:2,revision:'7',binding:'first'};
+  const current={...previous,revision:'8',binding:'next'};
+  const receipt={documentId:'1',path:'a.pptx',revision:'7',committed:true,sha256:'a'.repeat(64),acceptedRevision:'accepted'};
+  const proof={receipt,binding:'next',prior:'first',generation:2,revision:'8'};
+  assert.equal(confirmedAutosave(proof,previous,current),true);
+  assert.equal(confirmedAutosave(proof,current,current),true);
+  assert.equal(confirmedAutosave(null,previous,current),false);
+  for(const key of Object.keys(previous)){
+    assert.equal(confirmedAutosave(proof,{...previous,[key]:'changed'},current),false,key);
+    assert.equal(confirmedAutosave(proof,previous,{...current,[key]:'changed'}),false,key);
+  }
+  for(const value of [{committed:false},{sha256:null},{acceptedRevision:null},{path:'copy.pptx'}]){
+    assert.equal(confirmedAutosave({...proof,receipt:{...receipt,...value}},previous,current),false);
+  }
+});
+
+test('a delayed same-file Save can acknowledge one verified AutoSave without writing again',async()=>{
+  let receipt=false;
+  const f=setup(async (previous,current,active)=>{active();return receipt;},'Documents/A.pptx');
+  await f.call('inspect_document');
+  f.state.binding='committed';
+  receipt=true;
+  const t=f.token();
+  const out=await f.call('save_presentation',{},t);
+  assert.equal(out.status,'saved');
+  assert.equal(out.savedPath,f.state.resourceId);
+  assert.deepEqual(JSON.parse(out.content[0].text),{saved:true,path:'/workspace/Documents/A.pptx'});
+  assert.deepEqual(f.calls,['inspect_document']);
+  await assert.rejects(f.call('save_presentation',{},t));
+  await f.call('save_presentation',{path:'/workspace/Documents/B.pptx'});
+  assert.deepEqual(f.calls,['inspect_document','save_presentation']);
+  f.state.binding='unverified';
+  receipt=false;
+  assert.equal((await f.call('save_presentation',{})).applied,false);
+  assert.deepEqual(f.calls,['inspect_document','save_presentation']);
+});
+
+test('a generation change during the verified read cannot confirm a Save',async()=>{
+  const f=setup(async()=>{f.state.generation++;return true;},'Documents/A.pptx');
+  await f.call('inspect_document');
+  await assert.rejects(f.call('save_presentation',{}));
+  assert.deepEqual(f.calls,['inspect_document']);
 });

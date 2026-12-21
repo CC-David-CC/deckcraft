@@ -96,7 +96,22 @@ function validate(name,a){
   }
 }
 
-export function editor({authorize,read,issue,mark,release,generation,holdStep}){
+// Only this window's acknowledged AutoSave may bridge the two bindings.
+// A newly opened resource, another native edit or intervening input retires it.
+export function confirmedAutosave(proof,previous,current){
+  if(!proof)return false;
+  const {receipt,binding,prior,revision,generation}=proof;
+  return receipt.committed===true&&!!receipt.acceptedRevision&&!!receipt.sha256&&
+    receipt.documentId===previous.documentId&&receipt.documentId===current.documentId&&
+    receipt.path===previous.resourceId&&receipt.path===current.resourceId&&
+    current.instanceId===previous.instanceId&&current.sessionId===previous.sessionId&&
+    current.generation===generation&&previous.generation===generation&&
+    current.revision===revision&&current.binding===binding&&
+    ((previous.binding===prior&&previous.revision===receipt.revision)||
+     (previous.binding===binding&&previous.revision===revision));
+}
+
+export function editor({authorize,read,issue,mark,release,generation,holdStep,confirmSaved}){
   const used=new WeakSet();
   return {generation,holdStep,commands:[],
     async capture(){
@@ -125,6 +140,15 @@ export function editor({authorize,read,issue,mark,release,generation,holdStep}){
           requireValue(await authorize(candidate,{instanceId,sessionId,documentId,resourceId,operation})===true);
           active();
           requireValue(previous.documentId===documentId&&previous.resourceId===resourceId&&generation()===before.generation);
+          if(name==='save_presentation'&&confirmSaved&&/\.pptx$/i.test(resourceId)&&
+             (args.path===undefined||args.path==='/workspace/'+resourceId)&&
+             await confirmSaved(previous,before,active)===true){
+            active();
+            requireValue(generation()===before.generation);
+            previous=before;
+            return {status:'saved',savedPath:resourceId,state:before,isError:false,
+              content:[{type:'text',text:JSON.stringify({saved:true,path:'/workspace/'+resourceId})}]};
+          }
           if(!readTools.has(name)&&(previous.revision!==before.revision||previous.binding!==before.binding||
             inputTools.has(name)&&previous.generation!==before.generation))return {applied:false,status:'document-changed'};
           if(inputTools.has(name))mark(owner,'Agent using its own cursor');

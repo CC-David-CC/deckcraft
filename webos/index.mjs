@@ -1,6 +1,6 @@
 /** Trusted same-origin document host; native Rust owns all editable presentation state. */
 import {accountAutosaveRetry,createAccountAutosave} from '@webos/runtime/account-autosave';
-import {editor} from './mcp.mjs';
+import {editor,confirmedAutosave} from './mcp.mjs';
 import {createFileSession} from './account-files.mjs';
 import {createDialogs, canonicalPath} from './dialogs.mjs';
 
@@ -62,16 +62,31 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
   function observeAutosave(){if(!autosave||disposed||nativeInvalidated)return;const identity=autosaveIdentity(),uncertain=fileSession.inspect().pending.some(item=>item.state==='unknown');
     autosave.observe({identity,version:native?.revision||'0',dirty:dirty(),eligible:!stepHeld&&autosaveEnabled&&!!identity&&!needsCopy&&!paused&&!initializing&&!saveChoosing&&!dialogs.active&&!commandPending&&native?.autosaveEligible===true,
       blocked:!autosaveEnabled?'AutoSave is off by your choice. Browser recovery stays on.':uncertain?'The account save outcome is unknown. Verify the account file before retrying.':autosaveBlock?.identity===identity?autosaveBlock.reason:null});}
+  // A model can take longer than AutoSave between an edit and its Save.
+  // Keep the exact native change and accepted account version in this view.
+  let lastAutosave;
   async function automaticSave({identity,version,signal}){
     check();if(stepHeld||signal.aborted||paused||!loaded||!autosaveEnabled)return {status:'busy'};await inspectNative();check();
     if(identity!==autosaveIdentity())return {status:'paused',reason:'The account resource changed.'};
     if(native.revision!==version||!native.autosaveEligible||needsCopy||dialogs.active||commandPending||saveChoosing)return {status:'busy'};
     try{await checkpoint();}catch(error){notify(Error('Local recovery checkpoint failed: '+error.message+' Account AutoSave remains available.'));}check();await inspectNative();
     if(signal.aborted||!autosaveEnabled||identity!==autosaveIdentity()||native.revision!==version||!native.autosaveEligible||paused)return {status:'busy'};
-    const original=binding();if(!original)return {status:'busy'};autoPending=true;changed();
+    const original=binding();if(!original)return {status:'busy'};
+    const prior=JSON.stringify(bindingSnapshot()),generation=inputGeneration;
+    lastAutosave=undefined;
+    autoPending=true;changed();
     try{const result=await hostCommand('host.autosave',{path:original.path,revision:version});
       if(result?.status)return result;if(result?.pending!=='save')throw Error('AutoSave did not prepare an identified native save.');
-      await completion(result.id).promise;await inspectNative();return {status:'saved'};
+      const receipt=await completion(result.id).promise;
+      const state=await inspectNative(),file=binding();
+      if(!signal.aborted&&generation===inputGeneration&&!dirty()&&
+         receipt.committed===true&&receipt.documentId===currentDocument&&receipt.revision===version&&
+         receipt.path===original.path&&file?.path===original.path&&receipt.sha256===file.sha256&&
+         digest(receipt.sha256)&&receipt.acceptedRevision&&file.acceptedRevision===receipt.acceptedRevision){
+        lastAutosave=Object.freeze({prior,generation,receipt,revision:state.revision,
+          binding:JSON.stringify(bindingSnapshot())});
+      }
+      return {status:'saved'};
     }catch(error){const retry=accountAutosaveRetry(error);if(retry)return retry;
       autosaveBlock={identity,reason:error.message};return {status:'paused',reason:error.message};
     }finally{autoPending=false;if(!disposed){changed();observeAutosave();}}
@@ -245,6 +260,21 @@ export function mount({instanceId,sessionId,resource=null,imported=null,template
         resourceId:binding()?.path||'draft:'+currentDocument,binding:JSON.stringify(bindingSnapshot())};
     };
     registerChatEditor(editor({authorize,read,generation:()=>inputGeneration,
+      async confirmSaved(previous,current,active){
+        const proof=lastAutosave;
+        if(!confirmedAutosave(proof,previous,current)||dirty())return false;
+        // Verify storage again after acquiring the writer step. A concurrent
+        // rewrite with identical bytes but a different version is a conflict.
+        const {path,acceptedRevision,sha256}=proof.receipt;
+        const latest=await files.version(path,{signal:abort.signal});
+        active();
+        const now=await read();
+        active();
+        if(lastAutosave!==proof||dirty()||!confirmedAutosave(proof,previous,now)||
+           latest.acceptedRevision!==acceptedRevision||latest.sha256!==sha256)
+          throw Error('The saved presentation changed. Check Files before continuing.');
+        return true;
+      },
       holdStep(){
         check();
         if(stepHeld||autoPending)throw Error('Presentation busy.');

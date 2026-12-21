@@ -1,5 +1,22 @@
 # Edit speaker notes with DeckCraft and browser QCodex 0.179
 
+## Confirming a save after AutoSave
+
+On this branch a successful AutoSave records the file revision and the
+editor state that produced it. If QCodex calls `save_presentation` afterward,
+DeckCraft checks both before confirming the same save. It skips a duplicate
+write. A replacement by another writer invalidates the receipt even if every
+byte matches. For a connected presentation, use `inspect_slide` to
+check the current slides and notes.
+
+The browser tests delayed the request until AutoSave had finished. Two
+explicit saves preserved the write count. A different writer's revision was
+refused. Both PPTX files reopened with the expected notes. The mobile check
+used touch emulation. Run `node --test webos/mcp.test.mjs` for the receipt
+tests.
+
+## Earlier browser checks
+
 **21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
 
 Viewer `44d8252d` offered 27 functions under `mcp__deckcraft`. The five-editor profile
