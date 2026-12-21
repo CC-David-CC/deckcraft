@@ -1,5 +1,15 @@
 # Edit speaker notes with DeckCraft and browser QCodex 0.179
 
+## Signed browser check on 21 December 2026
+
+[ksu.codes](https://ksu.codes/) · browser QCodex 0.179.0 · viewer `daa756588e8b`
+
+Ask QCodex to change only the second slide’s speaker notes and save to the same file. Name the presentation in the first request and keep that presentation linked.
+
+The signed test created a two-slide shipping update and changed the second note to “Three orders await pickup on Tuesday”. Both `mcp__deckcraft__save_presentation` calls returned `saved: true` with the expected path. QCodex reported the new note and the save confirmation. An exploratory batch and an overlapping inspection were refused. QCodex recovered with individual inspections. Of the 45 files inside the PPTX, only `ppt/notesSlides/notesSlide2.xml` changed. An independent download and a fresh browser confirmed the result. The menu included all 27 DeckCraft functions, 12 common app functions and 13 terminal functions.
+
+The signed Qwen4 run used 23 requests including the title, took 621 seconds and settled at 20,778 CC. Reopening from Files in a fresh browser used no model requests. These are results from one test.
+
 ## Confirming a save after AutoSave
 
 On this branch a successful AutoSave records the file revision and the
