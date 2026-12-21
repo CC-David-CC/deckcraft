@@ -14,16 +14,37 @@ These two turns used 22 requests including the title and settled at 26,670 CC.
 
 ## Linux desktop with QCodex
 
-The native server listed **27 tools**. A visible Linux window saved and reopened both presentations and their speaker notes.
-Install matching `deckcraft` and `deckcraft-cli` binaries and configure the `deckcraft` MCP
-server in your QCodex profile. Use `deckcraft-cli mcp --when-closed launch` as the command
-in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
-See the [native MCP guide](mcp.md) for file access and connection options.
+Use matching `deckcraft` and `deckcraft-cli` binaries in a graphical session with the suite’s
+`AI-MCP` integration enabled. Register the CLI as the `deckcraft` MCP server in QCodex.
+The tested arguments were `mcp --when-closed launch`. The server listed **27 tools**.
 
-The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
-The controlled window skips the startup update prompt. Manual update checks remain available.
-The desktop tests used the native QCodex app server with scripted calls. They do not establish
-that a model will select every listed tool.
+Check the agent folders in **Preferences → AI Integrations**. The default is
+`Documents/ArtCraft/Agents/DeckCraft` under the user’s home directory. Ask QCodex to check
+`mcp__deckcraft__agent_folders` before opening or saving a file. In this build, adding the CLI’s `--automation-read-root` and `--automation-write-root` flags
+selects a headless session. Set the visible window’s agent folders in the app.
+See the [native MCP guide](mcp.md).
+
+Use a disposable copy of the example below. Start a fresh QCodex chat and try this request.
+
+> Open Monday.pptx in DeckCraft. Change only the second slide’s speaker notes to
+> “Three orders await pickup on Tuesday” without final punctuation. Save as Tuesday.pptx.
+> Check the notes in both files and keep the original unchanged.
+
+QCodex recovered from one invalid slide index. It used `mcp__deckcraft__run_command`
+and `mcp__deckcraft__save_presentation`. Eleven calls completed. The original kept its
+digest. Reopening both files confirmed the new note and unchanged first note. LibreOffice
+and PDFium rendered the same two slide images. Fifteen XML parts had different
+serialization and equivalent content.
+
+On 21 December 2026 we tested native QCodex 0.179.0 with Qwen4 on R730 in an isolated
+Linux profile. The model used only DeckCraft tools. The app window stayed open after the turn.
+The window appeared after 103.85 seconds and the task took 342.87 seconds, including
+generation and the final reply. These are measurements of one test. See the [tested source](https://github.com/CC-David-CC/deckcraft/tree/1d4c91d86ab860c71001a024dcfb61c1923bf0df)
+and the [five-editor comparison](https://github.com/CC-David-CC/WebOS/blob/ea67331656c7a2cb06c04cb483dbb44394aac1d7/docs/QCODEX-EDITOR-RELEASES.md#linux-desktop-checks-with-qcodex).
+
+A separate scripted test continued after 34 seconds idle. The connection refreshes before
+a command. An uncertain edit is never replayed automatically. The controlled window
+skips the startup update prompt. Manual checks remain available.
 
 ## Check the notes on two slides
 
