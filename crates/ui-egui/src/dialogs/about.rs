@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::SlideApp;
 
 /// Product information shared by every opening of About.
-fn about_info(hosted: bool) -> AboutInfo {
+fn about_info(hosted: bool, show_community: bool) -> AboutInfo {
     let info = AboutInfo::new(
         crate::flavor::app_name(),
         format!(
@@ -17,12 +17,8 @@ fn about_info(hosted: bool) -> AboutInfo {
         build_version(),
     )
     .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")));
-    let info = if hosted {
-        info
-    } else {
-        info.community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD))
-            .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new(tl!("Source on GitHub"), links::GITHUB)])
-    };
+    let info = if show_community { info.community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD)) } else { info };
+    let info = if hosted { info } else { info.links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new(tl!("Source on GitHub"), links::GITHUB)]) };
     info.built_with(tl!("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors"))
 }
 
@@ -54,7 +50,7 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogHo
         _ => AboutTab::About,
     };
     Ok(Some(
-        host.open(HostedAbout::new(about_info(app.host_documents), super::credits::credits(app.host_documents)).layout(AboutLayout::Column).tab(tab)),
+        host.open(HostedAbout::new(about_info(app.host_documents, !app.host_documents && !app.hide_about_community_link), super::credits::credits(app.host_documents)).layout(AboutLayout::Column).tab(tab)),
     ))
 }
 
@@ -64,5 +60,36 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogHo
         && !app.host_documents
     {
         app.open_url(&url);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable as _;
+    use serde_json::json;
+
+    use crate::{Services, SlideApp};
+
+    fn about(hide_community: bool) -> egui_kittest::Harness<'static, SlideApp> {
+        let mut harness = crate::test_harness::harness(deckcraft_engine::Session::with_new(), Services::default());
+        if hide_community {
+            harness.state_mut().hide_about_community_link();
+        }
+        harness.state_mut().run("app.about", json!({})).unwrap();
+        harness.run_steps(3);
+        harness
+    }
+
+    #[test]
+    fn embedded_about_hides_only_the_community_link() {
+        let normal = about(false);
+        assert!(normal.query_by_label("Join our community on Discord").is_some());
+        assert!(normal.query_by_label("getartcraft.com/apps/deckcraft").is_some());
+        assert!(normal.query_by_label("Source on GitHub").is_some());
+
+        let embedded = about(true);
+        assert!(embedded.query_by_label("Join our community on Discord").is_none());
+        assert!(embedded.query_by_label("getartcraft.com/apps/deckcraft").is_some());
+        assert!(embedded.query_by_label("Source on GitHub").is_some());
     }
 }
